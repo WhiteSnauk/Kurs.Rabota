@@ -9,6 +9,12 @@ import {
   generateMetricsReportMarkdown,
 } from './documentGenerators';
 import { generateDocxUint8Array, generatePptxUint8Array } from './officeExporters';
+import { computeSideBySideDiff } from './diffEngine';
+import {
+  buildTargetedRecommendations,
+  generateRecommendationCompliantCode,
+} from './refactoringEngine';
+import { generateInspectionAndCodePdfUint8Array } from './pdfExporter';
 
 test('metricsEngine accurately measures Before vs After complexity and maintainability improvement', () => {
   const orderPreset = CASE_STUDY_PRESETS[0];
@@ -16,7 +22,7 @@ test('metricsEngine accurately measures Before vs After complexity and maintaina
   const after = analyzeCodeMetrics(orderPreset.afterCode);
 
   assert.equal(before.functionCount, 1, 'Before version should have 1 monolithic function');
-  assert.ok(after.functionCount >= 4, 'After version should decompose into >= 4 functions');
+  assert.equal(after.functionCount, 5, 'After version should decompose into 5 clean functions');
   assert.ok(
     before.maxCyclomaticComplexity > 12,
     `Expected high complexity before, got ${before.maxCyclomaticComplexity}`
@@ -101,6 +107,20 @@ test('testRunner executes all built-in scenarios on After code with 100% pass ra
       results.filter((r) => r.passedAfter).length
     );
     assert.ok(covAfter >= covBefore, 'Coverage or pass ratio should be maintained or improved');
+    if (preset.id === 'order-processor') {
+      assert.equal(
+        results.filter((r) => r.passedBefore).length,
+        3,
+        'OrderProcessor Version 1 should fail TC-03, TC-05, TC-06'
+      );
+      assert.equal(
+        results.filter((r) => r.passedAfter).length,
+        6,
+        'OrderProcessor Version 2 should pass all 6 scenarios'
+      );
+      assert.ok(covBefore >= 40 && covBefore <= 55, `Expected ~48% coverage before, got ${covBefore}%`);
+      assert.ok(covAfter >= 85, `Expected >=85% coverage after, got ${covAfter}%`);
+    }
   }
 });
 
@@ -156,3 +176,125 @@ test('officeExporters generate valid OpenXML .docx and .pptx binary archives', a
   assert.equal(pptxBytes[0], 0x50);
   assert.equal(pptxBytes[1], 0x4b);
 });
+
+test('diffEngine accurately identifies unchanged, modified, removed, and added lines', () => {
+  const left = ['const a = 1;', 'var b = 2;', 'if (a == b) {', '  console.log(a);', '}'].join('\n');
+  const right = [
+    'const a = 1;',
+    'const b = 2;',
+    'if (a === b) {',
+    '  return true;',
+    '}',
+    'return false;',
+  ].join('\n');
+
+  const diff = computeSideBySideDiff(left, right);
+  assert.equal(diff.unchangedCount, 2, 'Two identical lines should match');
+  assert.equal(diff.modifiedCount, 3, 'var/==/console lines paired with modified replacements');
+  assert.equal(diff.addedCount, 1, 'Trailing return false should be marked added');
+  assert.equal(diff.removedCount, 0);
+  assert.ok(diff.rows.some((r) => r.kind === 'modified' && r.leftLineNumber === 2 && r.rightLineNumber === 2));
+});
+
+test('refactoringEngine builds code-specific recommendations and produces cleaner compliant code', () => {
+  const customLegacy = `function calculateCustomTax(amount, region) {
+  try {
+    var rate = 0.2;
+    if (region == 'vip') {
+      rate = 0.13;
+    }
+    console.log(rate);
+    return amount * rate + 50;
+  } catch (e) {
+    return null;
+  }
+}`;
+  const cleanAfter = `function pureFn(x) { return x; }`;
+
+  const beforeM = analyzeCodeMetrics(customLegacy);
+  const beforeF = inspectCode(customLegacy);
+  const afterM = analyzeCodeMetrics(cleanAfter);
+  const afterF = inspectCode(cleanAfter);
+
+  const recs = buildTargetedRecommendations(beforeM, beforeF, afterM, afterF);
+  assert.ok(recs.length >= 3, 'Should produce targeted recommendations for custom code');
+  const combinedText = recs.map((r) => `${r.title} ${r.targetLocation} ${r.rationale}`).join(' ');
+  assert.ok(combinedText.includes('calculateCustomTax'), 'Recommendations should reference custom function name');
+  assert.ok(combinedText.includes('стр.'), 'Recommendations should cite line numbers');
+
+  const refactored = generateRecommendationCompliantCode(customLegacy);
+  assert.ok(!/\bvar\b/.test(refactored.code), 'var should be eliminated');
+  assert.ok(!/[^=!]==[^=]/.test(refactored.code), '== should be replaced with ===');
+  assert.ok(!/console\.log/.test(refactored.code), 'console.log should be removed');
+  assert.ok(/\/\*\*/.test(refactored.code), 'JSDoc comment should be added');
+  assert.ok(refactored.findings.length < beforeF.length, 'Refactored code must reduce inspection findings');
+});
+
+test('pdfExporter generates valid Cyrillic-supported PDF binary starting with %PDF', async () => {
+  const preset = CASE_STUDY_PRESETS[0];
+  const beforeMetrics = analyzeCodeMetrics(preset.beforeCode);
+  const afterMetrics = analyzeCodeMetrics(preset.afterCode);
+  const deltas = compareMetrics(beforeMetrics, afterMetrics);
+  const beforeFindings = inspectCode(preset.beforeCode);
+  const afterFindings = inspectCode(preset.afterCode);
+
+  const pdfBytes = await generateInspectionAndCodePdfUint8Array({
+    presetTitle: preset.title,
+    meta: {
+      projectTitle: 'Тема 6',
+      studentName: 'Иванов Алексей Сергеевич',
+      groupName: 'ИСП-401',
+      supervisorName: 'Петрова Е. В.',
+      organizationName: 'Колледж ИТ',
+      year: '2026',
+      repoUrl: 'https://github.com/student/repo',
+    },
+    beforeMetrics,
+    afterMetrics,
+    deltas,
+    beforeFindings,
+    afterFindings,
+    manualFindings: [],
+    refactoredCode: preset.afterCode,
+    appliedTransformations: ['Декомпозиция функций', 'Устранение магических чисел'],
+  });
+
+  const magicHeader = String.fromCharCode(pdfBytes[0], pdfBytes[1], pdfBytes[2], pdfBytes[3]);
+  assert.equal(magicHeader, '%PDF', 'PDF binary must begin with %PDF header');
+  assert.ok(pdfBytes.length > 5000, 'PDF output should contain document content and embedded Cyrillic font');
+});
+
+test('documentGenerators never emit contradictory trend verbs when metrics are unchanged or increase', () => {
+  const sample = `function add(a, b) {\n  return a + b;\n}`;
+  const metrics = analyzeCodeMetrics(sample);
+  const deltas = compareMetrics(metrics, metrics);
+  const ctx = {
+    presetTitle: 'SameModule',
+    meta: {
+      projectTitle: 'Тема 6',
+      studentName: 'Иванов Алексей Сергеевич',
+      groupName: 'ИСП-431',
+      supervisorName: 'Роман Владимирович',
+      organizationName: 'НЭМК',
+      year: '2026',
+      repoUrl: 'https://github.com/WhiteSnauk/Kurs.Rabota',
+    },
+    beforeMetrics: metrics,
+    afterMetrics: metrics,
+    deltas,
+    beforeFindings: [],
+    afterFindings: [],
+    manualFindings: [],
+    scenarios: [],
+    testResults: [],
+    coverageBefore: 99,
+    coverageAfter: 99,
+  };
+
+  const report = generateMetricsReportMarkdown(ctx);
+  const note = generateExplanatoryNoteMarkdown(ctx);
+  assert.ok(!report.includes('снизилась с **1** до **1**'), 'Report must not say decreased when equal');
+  assert.ok(!note.includes('возросла с **99%** до **99%**'), 'Note must not say increased when equal');
+  assert.ok(report.includes('без изменений'), 'Equal metrics should explicitly say unchanged');
+});
+

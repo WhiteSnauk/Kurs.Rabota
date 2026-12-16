@@ -23,8 +23,30 @@ export interface DefenseContext {
   coverageAfter: number;
 }
 
+function describeMetricChange(
+  before: number,
+  after: number,
+  unit: string,
+  verbs: { lower: string; higher: string; equal: string }
+): string {
+  const unitSuffix = unit ? ` ${unit}` : '';
+  if (after < before) {
+    return `${verbs.lower} с **${before}** до **${after}**${unitSuffix}`;
+  }
+  if (after > before) {
+    return `${verbs.higher} с **${before}** до **${after}**${unitSuffix}`;
+  }
+  return `${verbs.equal} на уровне **${after}**${unitSuffix}`;
+}
+
 export function generateMetricsReportMarkdown(ctx: DefenseContext): string {
-  const { presetTitle, meta, deltas, beforeMetrics, afterMetrics, coverageBefore, coverageAfter } = ctx;
+  const { presetTitle, meta, deltas, beforeMetrics, afterMetrics, beforeFindings, afterFindings, manualFindings, testResults, scenarios, coverageBefore, coverageAfter } = ctx;
+  const totalBeforeFindings = beforeFindings.length + manualFindings.length;
+  const passedBefore = testResults.filter((r) => r.passedBefore).length;
+  const passedAfter = testResults.filter((r) => r.passedAfter).length;
+  const coverageDelta = coverageAfter - coverageBefore;
+  const coverageDeltaStr = coverageDelta > 0 ? `+${coverageDelta}%` : `${coverageDelta}%`;
+
   const rows = deltas
     .map(
       (d) =>
@@ -35,6 +57,15 @@ export function generateMetricsReportMarkdown(ctx: DefenseContext): string {
         } |`
     )
     .join('\n');
+
+  const fnChangeText =
+    beforeMetrics.functionCount === 0 && afterMetrics.functionCount === 0
+      ? 'до — 0 (модульный скрипт верхнего уровня), после — 0 (модульный скрипт верхнего уровня).'
+      : afterMetrics.functionCount > beforeMetrics.functionCount
+      ? `до — ${beforeMetrics.functionCount}, после — ${afterMetrics.functionCount} (выполнена декомпозиция на специализированные функции).`
+      : afterMetrics.functionCount < beforeMetrics.functionCount
+      ? `до — ${beforeMetrics.functionCount}, после — ${afterMetrics.functionCount} (выполнена консолидация функций).`
+      : `до — ${beforeMetrics.functionCount}, после — ${afterMetrics.functionCount} (состав функций сохранён без изменений).`;
 
   return `# Отчёт о метриках качества программного средства (до и после оптимизации)
 
@@ -51,19 +82,24 @@ export function generateMetricsReportMarkdown(ctx: DefenseContext): string {
 | Метрика качества | Группа | До оптимизации | После оптимизации | Изменение (Δ) | Порог нормы | Статус |
 | :--- | :--- | ---: | ---: | ---: | :---: | :--- |
 ${rows}
-| Оценка покрытия тестовых путей | Покрытие | ${coverageBefore}% | ${coverageAfter}% | +${Math.max(0, coverageAfter - coverageBefore)}% | ≥ 80% | ${coverageAfter >= 80 ? 'Норма достигнута' : 'В пределах допустимого'} |
+| Оценка покрытия тестовых путей | Покрытие | ${coverageBefore}% | ${coverageAfter}% | ${coverageDeltaStr} | ≥ 80% | ${coverageAfter >= 80 ? 'Норма достигнута' : 'Требует доработки'} |
 
-## 2. Детализация по функциям (после рефакторинга)
+## 2. Детализация по функциям (до и после рефакторинга)
 
-- **Количество функций / модулей:** до — ${beforeMetrics.functionCount}, после — ${afterMetrics.functionCount} (выполнена декомпозиция монолитной функции).
-- **Средняя длина функции:** снизилась с ${beforeMetrics.avgFunctionLength} до ${afterMetrics.avgFunctionLength} строк.
-- **Максимальная цикломатическая сложность (McCabe):** снизилась с ${beforeMetrics.maxCyclomaticComplexity} до ${afterMetrics.maxCyclomaticComplexity} (нормативный предел ≤ 10).
-- **Максимальная глубина вложенности:** снизилась с ${beforeMetrics.maxNestingDepth} до ${afterMetrics.maxNestingDepth} уровней.
-- **Индекс поддерживаемости (MI):** вырос с ${beforeMetrics.maintainabilityIndex} до ${afterMetrics.maintainabilityIndex} из 100.
+- **Количество функций / модулей:** ${fnChangeText}
+- **Средняя длина функции:** ${describeMetricChange(beforeMetrics.avgFunctionLength, afterMetrics.avgFunctionLength, 'строк', { lower: 'снизилась', higher: 'увеличилась', equal: 'сохранилась без изменений' })}.
+- **Максимальная цикломатическая сложность (McCabe):** ${describeMetricChange(beforeMetrics.maxCyclomaticComplexity, afterMetrics.maxCyclomaticComplexity, '(нормативный предел ≤ 10)', { lower: 'снизилась', higher: 'выросла', equal: 'сохранилась без изменений' })}.
+- **Максимальная глубина вложенности:** ${describeMetricChange(beforeMetrics.maxNestingDepth, afterMetrics.maxNestingDepth, 'уровней', { lower: 'снизилась', higher: 'выросла', equal: 'сохранилась без изменений' })}.
+- **Индекс поддерживаемости (MI):** ${describeMetricChange(beforeMetrics.maintainabilityIndex, afterMetrics.maintainabilityIndex, 'из 100', { lower: 'снизился', higher: 'вырос', equal: 'сохранился без изменений' })}.
+- **Тестовые сценарии и нарушения стандартов:** до оптимизации пройдено **${passedBefore} из ${scenarios.length}** тестов при **${totalBeforeFindings}** замечаниях; после оптимизации — **${passedAfter} из ${scenarios.length}** тестов при **${afterFindings.length}** замечаниях.
 
 ## 3. Вывод по результатам измерения
 
-Проведённый рефакторинг позволил устранить критические очаги сложности, снизить когнитивную нагрузку на сопровождение кода, формализовать обработку ошибочных входных данных и повысить тестопригодность программного модуля в соответствии с требованиями стандарта ISO/IEC 25010 и компетенций ПК 2.1, ПК 2.4, ПК 2.5.
+${
+  afterFindings.length === 0 && afterMetrics.maintainabilityIndex >= 65 && passedAfter === scenarios.length
+    ? `Проведённый рефакторинг позволил снизить очаги сложности, устранить все замечания стандартов кодирования (${totalBeforeFindings} → 0), обеспечить прохождение ${passedAfter}/${scenarios.length} тестовых сценариев и повысить сопровождаемость модуля в соответствии со стандартом ISO/IEC 25010 и компетенциями ПК 2.1, ПК 2.4, ПК 2.5.`
+    : `По итогам замеров зафиксировано текущее состояние модуля (MI = ${afterMetrics.maintainabilityIndex}, остаточных замечаний: ${afterFindings.length}, пройдено тестов: ${passedAfter} из ${scenarios.length}). Для выхода в зелёную зону Quality Gate рекомендуется доработать оставшиеся отклонения по протоколу инспекции.`
+}
 `;
 }
 
@@ -103,12 +139,18 @@ ${rows}
 
 ## 3. Заключение инспекционной комиссии
 
-Все критические несоответствия (превышение цикломатической сложности, глубокая вложенность, нестрогое сравнение, подавление исключений в блоке catch) устранены в оптимизированной ветке кода и подтверждены повторным прогоном автоматического инспектора и набором тестовых сценариев.
+${
+  remainingAfter === 0
+    ? 'Все выявленные несоответствия стандартам кодирования (включая превышение сложности, глубокую вложенность, нестрогое сравнение и подавление исключений) устранены в оптимизированной версии кода и подтверждены повторным прогоном инспектора и тестовых сценариев.'
+    : `Повторный прогон инспектора на оптимизированной версии выявил ${remainingAfter} остаточных несоответствий. Требуется доработка модуля до полного обнуления критических и средних замечаний.`
+}
 `;
 }
 
 export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
-  const { meta, presetTitle, beforeMetrics, afterMetrics, beforeFindings, afterFindings, scenarios, testResults, coverageBefore, coverageAfter } = ctx;
+  const { meta, presetTitle, beforeMetrics, afterMetrics, beforeFindings, afterFindings, manualFindings, scenarios, testResults, coverageBefore, coverageAfter } = ctx;
+  const totalBeforeFindings = beforeFindings.length + manualFindings.length;
+  const passedBefore = testResults.filter((r) => r.passedBefore).length;
   const passedAfter = testResults.filter((r) => r.passedAfter).length;
 
   return `# ПОЯСНИТЕЛЬНАЯ ЗАПИСКА
@@ -148,10 +190,10 @@ export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
 
 ## 2. ПРОВЕДЕНИЕ ИНСПЕКЦИИ КОДА НА СООТВЕТСТВИЕ СТАНДАРТАМ
 
-Первичная инспекция исходного модуля выявила **${beforeFindings.length} несоответствий** стандартам кодирования:
-- Нарушение принципа единственной ответственности: монолитная функция длиной **${beforeMetrics.maxFunctionLength} строк**.
-- Высокая цикломатическая сложность (**${beforeMetrics.maxCyclomaticComplexity}** при пороге $\le 10$) и глубина вложенности (**${beforeMetrics.maxNestingDepth}** уровня).
-- Использование устаревшего объявления \`var\`, нестрогих сравнений \`==\`, «магических чисел» (**${beforeMetrics.magicNumbersCount} шт.**) и подавление исключений в блоке \`catch\`.
+Первичная инспекция исходного модуля выявила **${totalBeforeFindings} несоответствий** стандартам кодирования (включая **${beforeFindings.length}** автоматических и **${manualFindings.length}** замечаний ручной ревизии):
+- Нарушение принципа единственной ответственности: длина основной функции — **${beforeMetrics.maxFunctionLength} строк**.
+- Цикломатическая сложность исходного кода — **${beforeMetrics.maxCyclomaticComplexity}** (порог ≤ 10), глубина вложенности — **${beforeMetrics.maxNestingDepth}** уровня.
+- Использование устаревшего объявления \`var\`, нестрогих сравнений \`==\`, «магических чисел» (**${beforeMetrics.magicNumbersCount} шт.**) и отсутствие явной валидации входных данных.
 - Отсутствие документирующих JSDoc-комментариев.
 
 Подробный перечень дефектов с указанием номеров строк и ссылок на правила приведён в **Протоколе инспекции кода**.
@@ -161,18 +203,18 @@ export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
 ## 3. ОПТИМИЗАЦИЯ КОДА И СРАВНИТЕЛЬНЫЙ АНАЛИЗ МЕТРИК (ДО И ПОСЛЕ)
 
 В рамках рефакторинга выполнены следующие инженерные преобразования:
-1. Декомпозиция монолита на **${afterMetrics.functionCount} специализированных функций** с чёткой зоной ответственности.
+1. Декомпозиция монолита: количество функций изменилось с **${beforeMetrics.functionCount}** до **${afterMetrics.functionCount}** с чётким разделением ответственности.
 2. Замена глубоко вложенных условных конструкций на паттерн раннего возврата (**Guard Clauses**).
 3. Вынесение числовых коэффициентов в именованные константы верхнего уровня.
 4. Переход на строгое сравнение (\`===\`), \`const\`/\`let\` и явный выброс информативных исключений при некорректных входных данных.
 5. Документирование интерфейсов в формате JSDoc (плотность комментариев доведена до **${afterMetrics.commentDensityPercent}%**).
 
 **Ключевые результаты оптимизации:**
-- Максимальная цикломатическая сложность снижена с **${beforeMetrics.maxCyclomaticComplexity}** до **${afterMetrics.maxCyclomaticComplexity}**.
-- Максимальная глубина вложенности уменьшена с **${beforeMetrics.maxNestingDepth}** до **${afterMetrics.maxNestingDepth}** уровней.
-- Индекс поддерживаемости (MI) повысился с **${beforeMetrics.maintainabilityIndex}** до **${afterMetrics.maintainabilityIndex}** баллов.
-- Индекс связности вырос с **${beforeMetrics.cohesionPercent}%** до **${afterMetrics.cohesionPercent}%**.
-- Количество нарушений стандартов кодирования сократилось с **${beforeFindings.length}** до **${afterFindings.length}**.
+- Максимальная цикломатическая сложность ${describeMetricChange(beforeMetrics.maxCyclomaticComplexity, afterMetrics.maxCyclomaticComplexity, '', { lower: 'снижена', higher: 'увеличилась', equal: 'сохранилась без изменений' })}.
+- Максимальная глубина вложенности ${describeMetricChange(beforeMetrics.maxNestingDepth, afterMetrics.maxNestingDepth, 'уровней', { lower: 'уменьшена', higher: 'увеличилась', equal: 'сохранилась без изменений' })}.
+- Индекс поддерживаемости (MI) ${describeMetricChange(beforeMetrics.maintainabilityIndex, afterMetrics.maintainabilityIndex, 'баллов', { lower: 'снизился', higher: 'повысился', equal: 'остался без изменений' })}.
+- Индекс связности ${describeMetricChange(beforeMetrics.cohesionPercent, afterMetrics.cohesionPercent, '%', { lower: 'снизился', higher: 'вырос', equal: 'остался без изменений' }).replace(/\*\*%|\*\* %/g, '**%')}.
+- Количество нарушений стандартов кодирования ${describeMetricChange(totalBeforeFindings, afterFindings.length, '', { lower: 'сократилось', higher: 'увеличилось', equal: 'осталось без изменений' })}.
 
 ---
 
@@ -180,7 +222,7 @@ export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
 
 Для верификации корректности бизнес-логики после рефакторинга разработано **${scenarios.length} тестовых сценариев**, охватывающих позитивные потоки, граничные значения и обработку ошибочных входных данных.
 
-При прогоне тестового набора в среде исполнения зафиксировано успешное прохождение **${passedAfter} из ${scenarios.length}** сценариев на оптимизированной версии модуля. Оценка покрытия независимых путей возросла с **${coverageBefore}%** до **${coverageAfter}%** за счёт снижения общего числа ветвлений и изоляции чистых функций.
+При прогоне тестового набора в среде исполнения на исходной версии пройдено **${passedBefore} из ${scenarios.length}** сценариев, а на оптимизированной версии — **${passedAfter} из ${scenarios.length}** сценариев. Оценка покрытия независимых путей ${describeMetricChange(coverageBefore, coverageAfter, '%', { lower: 'снизилась', higher: 'возросла', equal: 'осталась без изменений' }).replace(/\*\*\s*%/g, '%**')} за счёт декомпозиции и изоляции чистых функций.
 
 ---
 
@@ -208,7 +250,9 @@ export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
 }
 
 export function generatePresentationSlides(ctx: DefenseContext): SlideContent[] {
-  const { meta, presetTitle, beforeMetrics, afterMetrics, beforeFindings, afterFindings, scenarios, testResults, coverageBefore, coverageAfter } = ctx;
+  const { meta, presetTitle, beforeMetrics, afterMetrics, beforeFindings, afterFindings, manualFindings, scenarios, testResults, coverageBefore, coverageAfter } = ctx;
+  const totalBeforeFindings = beforeFindings.length + manualFindings.length;
+  const passedBefore = testResults.filter((r) => r.passedBefore).length;
   const passedAfter = testResults.filter((r) => r.passedAfter).length;
 
   return [
@@ -227,7 +271,7 @@ export function generatePresentationSlides(ctx: DefenseContext): SlideContent[] 
     {
       number: 2,
       title: 'Актуальность, цель и задачи работы',
-      subtitle: 'Постановка проблемы и соответствие компетенциям ПК 2.1, 2.4, 2.5',
+      subtitle: 'Постановка проблемы и соответствие компетенциям ПК 2.1, ПК 2.4, ПК 2.5',
       bullets: [
         'Проблема: неструктурированный код с высокой сложностью приводит к ошибкам и удорожанию сопровождения.',
         'Цель: количественно оценить качество ПС до и после оптимизации и внедрить стандарт инспектирования.',
@@ -255,7 +299,7 @@ export function generatePresentationSlides(ctx: DefenseContext): SlideContent[] 
         'Модульный движок на TypeScript: лексер и парсер структурных токенов без внешних зависимостей.',
         'Подсистема инспектирования: 10 автоматических правил + журнал ручных замечаний.',
         'Исполнитель тестовых сценариев: сравнительный прогон версий «До» и «После» в реальном времени.',
-        'Генератор отчётов: экспорт протокола, пояснительной записки и презентации.',
+        'Генератор отчётов: экспорт протокола, пояснительной записки (.docx/.pdf) и презентации (.pptx).',
       ],
       speakerNotes: 'Для автоматизации измерений создано веб-приложение «МетрикаКод», которое анализирует произвольный JS/TS код в браузере.',
     },
@@ -264,14 +308,14 @@ export function generatePresentationSlides(ctx: DefenseContext): SlideContent[] 
       title: 'Результаты инспекции исходного кода (До оптимизации)',
       subtitle: 'Выявленные нарушения стандартов кодирования и Clean Code',
       bullets: [
-        `Всего зафиксировано нарушений стандартов: ${beforeFindings.length}.`,
+        `Всего зафиксировано нарушений стандартов: ${totalBeforeFindings} (${beforeFindings.length} авто + ${manualFindings.length} ручной ревизии).`,
         `Монолитная функция длиной ${beforeMetrics.maxFunctionLength} строк с глубиной вложенности ${beforeMetrics.maxNestingDepth} уровня.`,
         `Магических чисел в расчётах: ${beforeMetrics.magicNumbersCount}; устаревшие var и нестрогие сравнения ==.`,
         'Подавление исключений в блоке catch и отсутствие JSDoc-документации.',
       ],
       highlightMetric: {
         label: 'Нарушений до рефакторинга',
-        value: String(beforeFindings.length),
+        value: String(totalBeforeFindings),
         caption: `Макс. сложность McCabe: ${beforeMetrics.maxCyclomaticComplexity}`,
       },
       speakerNotes: 'На первом этапе инспекция выявила критические нарушения: превышение порога сложности, глубокую вложенность и скрытый возврат null при ошибках.',
@@ -297,7 +341,7 @@ export function generatePresentationSlides(ctx: DefenseContext): SlideContent[] 
         `Глубина вложенности: ${beforeMetrics.maxNestingDepth} → ${afterMetrics.maxNestingDepth} уровней.`,
         `Индекс поддерживаемости (MI): ${beforeMetrics.maintainabilityIndex} → ${afterMetrics.maintainabilityIndex} баллов.`,
         `Индекс связности (Cohesion): ${beforeMetrics.cohesionPercent}% → ${afterMetrics.cohesionPercent}%.`,
-        `Замечания инспекции: ${beforeFindings.length} → ${afterFindings.length}.`,
+        `Замечания инспекции: ${totalBeforeFindings} → ${afterFindings.length}.`,
       ],
       highlightMetric: {
         label: 'Рост индекса поддерживаемости',
@@ -312,14 +356,14 @@ export function generatePresentationSlides(ctx: DefenseContext): SlideContent[] 
       subtitle: 'Верификация функциональной корректности и обработки ошибок',
       bullets: [
         `Разработано ${scenarios.length} тестовых сценариев (позитивные, граничные значения, ошибочные входы).`,
-        `Успешно пройдено на оптимизированной версии: ${passedAfter} из ${scenarios.length} сценариев.`,
+        `Результаты прогона: до оптимизации — ${passedBefore} из ${scenarios.length}, после — ${passedAfter} из ${scenarios.length} сценариев.`,
         `Покрытие независимых путей (Basis Path): ${coverageBefore}% → ${coverageAfter}%.`,
         'Устранён риск тихих сбоев за счёт явного контроля граничных значений.',
       ],
       highlightMetric: {
         label: 'Покрытие тестовых путей',
         value: `${coverageAfter}%`,
-        caption: `Пройдено тестов: ${passedAfter}/${scenarios.length}`,
+        caption: `Пройдено тестов: ${passedBefore}/${scenarios.length} → ${passedAfter}/${scenarios.length}`,
       },
       speakerNotes: 'Тестовые сценарии подтвердили не только сохранение бизнес-логики, но и корректную реакцию на невалидные данные.',
     },

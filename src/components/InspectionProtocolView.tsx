@@ -3,7 +3,9 @@ import {
   AlertOctagon,
   AlertTriangle,
   CheckCircle2,
+  FileDown,
   Info,
+  Loader2,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -22,6 +24,9 @@ interface InspectionProtocolViewProps {
   onUpdateFindingStatus: (id: string, status: FindingStatus) => void;
   onAddManualFinding: (finding: Omit<InspectionFinding, 'id' | 'source'>) => void;
   onDeleteManualFinding: (id: string) => void;
+  onExportPdf: () => Promise<void>;
+  isExportingPdf: boolean;
+  pdfStatusMsg: string | null;
 }
 
 export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
@@ -32,6 +37,9 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
   onUpdateFindingStatus,
   onAddManualFinding,
   onDeleteManualFinding,
+  onExportPdf,
+  isExportingPdf,
+  pdfStatusMsg,
 }) => {
   const [versionTab, setVersionTab] = useState<'before' | 'after'>('before');
   const [severityFilter, setSeverityFilter] = useState<'Все' | SeverityLevel>('Все');
@@ -278,8 +286,38 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              disabled={isExportingPdf}
+              onClick={() => onExportPdf()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+            >
+              {isExportingPdf ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Генерация PDF...
+                </>
+              ) : (
+                <>
+                  <FileDown className="w-3.5 h-3.5" />
+                  Экспорт в PDF (код + инспекция)
+                </>
+              )}
+            </button>
           </div>
         </div>
+
+        {pdfStatusMsg && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 flex items-center gap-2 text-xs font-medium text-emerald-900"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{pdfStatusMsg}</span>
+          </div>
+        )}
 
         {filteredFindings.length === 0 ? (
           <div className="p-10 text-center space-y-2">

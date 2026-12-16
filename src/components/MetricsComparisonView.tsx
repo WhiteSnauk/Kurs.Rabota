@@ -1,19 +1,29 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
   Check,
   CheckCircle2,
+  Code2,
   Copy,
+  FileDown,
+  GitCompare,
+  Link2,
   Loader2,
   Play,
   RotateCcw,
+  Sparkles,
+  Unlink2,
   Upload,
 } from 'lucide-react';
+import { computeSideBySideDiff } from '../analysis/diffEngine';
+import { generateRecommendationCompliantCode } from '../analysis/refactoringEngine';
 import { CaseStudyPreset, CodeMetrics, MetricDelta } from '../analysis/types';
 import { AnalysisStatusBanner } from './AnalysisStatusBanner';
 import { QualityCharts } from './QualityCharts';
+
+type CodeViewMode = 'editor' | 'diff' | 'recommended';
 
 interface MetricsComparisonViewProps {
   presets: CaseStudyPreset[];
@@ -21,10 +31,18 @@ interface MetricsComparisonViewProps {
   onSelectPreset: (presetId: string) => void;
   beforeCode: string;
   afterCode: string;
+  analyzedBeforeCode: string;
+  analyzedAfterCode: string;
+  preferredBeforeCode: string;
+  preferredAfterCode: string;
   onBeforeCodeChange: (code: string) => void;
   onAfterCodeChange: (code: string) => void;
+  onApplyRecommendedCode: (code: string) => void;
   onRunAnalysis: () => void;
   onResetPreset: () => void;
+  onExportPdf: (overrideCode?: string, appliedTransformations?: string[]) => Promise<void>;
+  isExportingPdf: boolean;
+  pdfStatusMsg: string | null;
   beforeMetrics: CodeMetrics;
   afterMetrics: CodeMetrics;
   deltas: MetricDelta[];
@@ -46,6 +64,8 @@ interface CodePanelProps {
   onChange: (val: string) => void;
   onUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  onScrollContainer: () => void;
   ariaLabel: string;
 }
 
@@ -58,6 +78,8 @@ const IdeCodePanel: React.FC<CodePanelProps> = ({
   onChange,
   onUpload,
   fileInputRef,
+  scrollContainerRef,
+  onScrollContainer,
   ariaLabel,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -116,10 +138,14 @@ const IdeCodePanel: React.FC<CodePanelProps> = ({
       <label htmlFor={id} className="sr-only">
         {ariaLabel}
       </label>
-      <div className="flex flex-1 min-h-[340px] max-h-[460px] overflow-auto bg-slate-900">
+      <div
+        ref={scrollContainerRef}
+        onScroll={onScrollContainer}
+        className="flex flex-1 h-[400px] overflow-auto bg-slate-900"
+      >
         <div
           aria-hidden="true"
-          className="select-none py-4 px-3 text-right font-mono text-[11px] leading-[1.6] text-slate-500 bg-slate-950/40 border-r border-slate-800 tabular-nums"
+          className="select-none py-4 px-3 text-right font-mono text-[11px] leading-[1.6] text-slate-500 bg-slate-950/40 border-r border-slate-800 tabular-nums shrink-0"
         >
           {Array.from({ length: lineCount }, (_, idx) => (
             <div key={idx}>{idx + 1}</div>
@@ -130,8 +156,8 @@ const IdeCodePanel: React.FC<CodePanelProps> = ({
           value={code}
           onChange={(e) => onChange(e.target.value)}
           spellCheck={false}
-          rows={Math.max(16, lineCount)}
-          className="w-full flex-1 p-4 font-mono text-xs leading-[1.6] text-slate-100 bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500 resize-none overflow-hidden"
+          rows={Math.max(18, lineCount)}
+          className="w-full min-w-[460px] flex-1 p-4 font-mono text-xs leading-[1.6] text-slate-100 bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500 resize-none overflow-hidden"
         />
       </div>
     </div>
@@ -144,10 +170,18 @@ export const MetricsComparisonView: React.FC<MetricsComparisonViewProps> = ({
   onSelectPreset,
   beforeCode,
   afterCode,
+  analyzedBeforeCode,
+  analyzedAfterCode,
+  preferredBeforeCode,
+  preferredAfterCode,
   onBeforeCodeChange,
   onAfterCodeChange,
+  onApplyRecommendedCode,
   onRunAnalysis,
   onResetPreset,
+  onExportPdf,
+  isExportingPdf,
+  pdfStatusMsg,
   beforeMetrics,
   afterMetrics,
   deltas,
@@ -161,8 +195,73 @@ export const MetricsComparisonView: React.FC<MetricsComparisonViewProps> = ({
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<string>('Все');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [codeViewMode, setCodeViewMode] = useState<CodeViewMode>('editor');
+  const [syncScroll, setSyncScroll] = useState<boolean>(true);
+  const [onlyChangesDiff, setOnlyChangesDiff] = useState<boolean>(false);
+  const [copiedRecommended, setCopiedRecommended] = useState<boolean>(false);
+
   const beforeFileRef = useRef<HTMLInputElement>(null);
   const afterFileRef = useRef<HTMLInputElement>(null);
+  const leftEditorScrollRef = useRef<HTMLDivElement>(null);
+  const rightEditorScrollRef = useRef<HTMLDivElement>(null);
+  const leftDiffScrollRef = useRef<HTMLDivElement>(null);
+  const rightDiffScrollRef = useRef<HTMLDivElement>(null);
+  const syncingRef = useRef<boolean>(false);
+
+  const syncScrollPane = (
+    source: HTMLDivElement | null,
+    target: HTMLDivElement | null,
+    proportionalVertical = false
+  ) => {
+    if (!syncScroll || !source || !target || syncingRef.current) return;
+    syncingRef.current = true;
+
+    const sourceMaxTop = Math.max(1, source.scrollHeight - source.clientHeight);
+    const targetMaxTop = Math.max(0, target.scrollHeight - target.clientHeight);
+
+    if (proportionalVertical && sourceMaxTop > 1 && targetMaxTop > 0) {
+      const ratio = source.scrollTop / sourceMaxTop;
+      target.scrollTop = Math.round(ratio * targetMaxTop);
+    } else {
+      target.scrollTop = Math.min(source.scrollTop, targetMaxTop);
+    }
+
+    target.scrollLeft = source.scrollLeft;
+
+    window.requestAnimationFrame(() => {
+      syncingRef.current = false;
+    });
+  };
+
+  const diffResult = useMemo(
+    () => computeSideBySideDiff(beforeCode, afterCode),
+    [beforeCode, afterCode]
+  );
+
+  const visibleDiffRows = useMemo(
+    () => (onlyChangesDiff ? diffResult.rows.filter((r) => r.kind !== 'unchanged') : diffResult.rows),
+    [diffResult.rows, onlyChangesDiff]
+  );
+
+  const recommendedResult = useMemo(
+    () =>
+      generateRecommendationCompliantCode(
+        analyzedBeforeCode,
+        preferredAfterCode,
+        preferredBeforeCode
+      ),
+    [analyzedBeforeCode, preferredAfterCode, preferredBeforeCode]
+  );
+
+  const handleCopyRecommended = async () => {
+    try {
+      await navigator.clipboard.writeText(recommendedResult.code);
+      setCopiedRecommended(true);
+      setTimeout(() => setCopiedRecommended(false), 1800);
+    } catch {
+      setCopiedRecommended(false);
+    }
+  };
 
   const categories = ['Все', 'Сложность', 'Сопровождаемость', 'Связность', 'Размер'];
   const filteredDeltas =
@@ -482,31 +581,385 @@ export const MetricsComparisonView: React.FC<MetricsComparisonViewProps> = ({
         </div>
       </section>
 
-      {/* Side-by-side Dark IDE Code Editors */}
-      <section className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch">
-        <IdeCodePanel
-          id="before-code-editor"
-          title="Версия 1. Исходный код (до оптимизации)"
-          fileLabel="legacy_module.js"
-          metaLine={`${beforeMetrics.sloc} SLOC · ${beforeMetrics.functionCount} функц. · McCabe max ${beforeMetrics.maxCyclomaticComplexity}`}
-          code={beforeCode}
-          onChange={onBeforeCodeChange}
-          onUpload={(e) => handleFileUpload(e, 'before')}
-          fileInputRef={beforeFileRef}
-          ariaLabel="Исходный код до оптимизации"
-        />
+      {/* Code Comparison Workspace: Synchronized Editors / Side-by-Side Diff View / Recommendation-Compliant Code */}
+      <section className="space-y-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg max-w-full">
+            <button
+              type="button"
+              onClick={() => setCodeViewMode('editor')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                codeViewMode === 'editor'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              Редактор (До / После)
+            </button>
+            <button
+              type="button"
+              onClick={() => setCodeViewMode('diff')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                codeViewMode === 'diff'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <GitCompare className="w-3.5 h-3.5" />
+              Diff View
+            </button>
+            <button
+              type="button"
+              onClick={() => setCodeViewMode('recommended')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                codeViewMode === 'recommended'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Код по рекомендациям
+            </button>
+          </div>
 
-        <IdeCodePanel
-          id="after-code-editor"
-          title="Версия 2. Оптимизированный код"
-          fileLabel="optimized_module.js"
-          metaLine={`${afterMetrics.sloc} SLOC · ${afterMetrics.functionCount} функц. · McCabe max ${afterMetrics.maxCyclomaticComplexity}`}
-          code={afterCode}
-          onChange={onAfterCodeChange}
-          onUpload={(e) => handleFileUpload(e, 'after')}
-          fileInputRef={afterFileRef}
-          ariaLabel="Оптимизированный код после рефакторинга"
-        />
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {codeViewMode !== 'recommended' && (
+              <button
+                type="button"
+                aria-pressed={syncScroll}
+                onClick={() => setSyncScroll((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  syncScroll
+                    ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {syncScroll ? (
+                  <Link2 className="w-3.5 h-3.5 text-blue-700" />
+                ) : (
+                  <Unlink2 className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                Синхронная прокрутка: {syncScroll ? 'вкл' : 'выкл'}
+              </button>
+            )}
+
+            {codeViewMode === 'diff' && (
+              <button
+                type="button"
+                aria-pressed={onlyChangesDiff}
+                onClick={() => setOnlyChangesDiff((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  onlyChangesDiff
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {onlyChangesDiff ? 'Показать весь файл' : 'Только различия'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isExportingPdf}
+              onClick={() =>
+                onExportPdf(
+                  codeViewMode === 'recommended' ? recommendedResult.code : undefined,
+                  codeViewMode === 'recommended'
+                    ? recommendedResult.appliedTransformations
+                    : undefined
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+            >
+              {isExportingPdf ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Генерация PDF...
+                </>
+              ) : (
+                <>
+                  <FileDown className="w-3.5 h-3.5" />
+                  Экспорт кода и инспекции в PDF
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {pdfStatusMsg && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-xs font-medium text-emerald-900"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{pdfStatusMsg}</span>
+          </div>
+        )}
+
+        {codeViewMode === 'editor' && (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch">
+            <IdeCodePanel
+              id="before-code-editor"
+              title="Версия 1. Исходный код (до оптимизации)"
+              fileLabel="legacy_module.js"
+              metaLine={`${beforeMetrics.sloc} SLOC · ${beforeMetrics.functionCount} функц. · McCabe max ${beforeMetrics.maxCyclomaticComplexity}`}
+              code={beforeCode}
+              onChange={onBeforeCodeChange}
+              onUpload={(e) => handleFileUpload(e, 'before')}
+              fileInputRef={beforeFileRef}
+              scrollContainerRef={leftEditorScrollRef}
+              onScrollContainer={() =>
+                syncScrollPane(leftEditorScrollRef.current, rightEditorScrollRef.current, true)
+              }
+              ariaLabel="Исходный код до оптимизации"
+            />
+
+            <IdeCodePanel
+              id="after-code-editor"
+              title="Версия 2. Оптимизированный код"
+              fileLabel="optimized_module.js"
+              metaLine={`${afterMetrics.sloc} SLOC · ${afterMetrics.functionCount} функц. · McCabe max ${afterMetrics.maxCyclomaticComplexity}`}
+              code={afterCode}
+              onChange={onAfterCodeChange}
+              onUpload={(e) => handleFileUpload(e, 'after')}
+              fileInputRef={afterFileRef}
+              scrollContainerRef={rightEditorScrollRef}
+              onScrollContainer={() =>
+                syncScrollPane(rightEditorScrollRef.current, leftEditorScrollRef.current, true)
+              }
+              ariaLabel="Оптимизированный код после рефакторинга"
+            />
+          </div>
+        )}
+
+        {codeViewMode === 'diff' && (
+          <div
+            data-testid="diff-view-container"
+            className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-slate-100">
+                  Построчное сравнение (Diff View)
+                </span>
+                <span className="font-mono tabular-nums text-emerald-400">
+                  +{diffResult.addedCount} добавлено
+                </span>
+                <span className="font-mono tabular-nums text-rose-400">
+                  −{diffResult.removedCount} удалено
+                </span>
+                <span className="font-mono tabular-nums text-amber-300">
+                  ~{diffResult.modifiedCount} изменено
+                </span>
+                <span className="font-mono tabular-nums text-slate-400">
+                  {diffResult.unchangedCount} без изменений
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                {syncScroll
+                  ? 'Одновременная прокрутка панелей активна'
+                  : 'Независимая прокрутка панелей'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-800">
+              {/* Left Diff Pane */}
+              <div className="min-w-0 flex flex-col">
+                <div className="px-4 py-2 bg-slate-950/50 border-b border-slate-800 flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-200">
+                    Версия 1 · legacy_module.js
+                  </span>
+                  <span className="font-mono text-slate-400 tabular-nums">
+                    {beforeCode.split('\n').length} строк
+                  </span>
+                </div>
+                <div
+                  ref={leftDiffScrollRef}
+                  aria-label="Левая панель различий"
+                  onScroll={() =>
+                    syncScrollPane(leftDiffScrollRef.current, rightDiffScrollRef.current, false)
+                  }
+                  className="h-[440px] overflow-auto font-mono text-xs leading-[1.6]"
+                >
+                  <div className="min-w-max">
+                    {visibleDiffRows.length === 0 ? (
+                      <div className="p-6 text-slate-400">Различий между версиями не обнаружено.</div>
+                    ) : (
+                      visibleDiffRows.map((row, idx) => {
+                        const rowBg =
+                          row.kind === 'removed'
+                            ? 'bg-rose-500/20 text-rose-100 border-l-2 border-rose-500'
+                            : row.kind === 'modified'
+                            ? 'bg-amber-500/15 text-amber-100 border-l-2 border-amber-400'
+                            : row.kind === 'added'
+                            ? 'bg-slate-950/80 text-slate-600 border-l-2 border-slate-800'
+                            : 'text-slate-200 border-l-2 border-transparent';
+                        const marker =
+                          row.kind === 'removed'
+                            ? '−'
+                            : row.kind === 'modified'
+                            ? '~'
+                            : ' ';
+                        const markerColor =
+                          row.kind === 'removed'
+                            ? 'text-rose-300 bg-rose-500/15'
+                            : row.kind === 'modified'
+                            ? 'text-amber-300 bg-amber-500/15'
+                            : 'text-slate-600';
+
+                        return (
+                          <div key={`l-${idx}`} className={`flex items-stretch ${rowBg}`}>
+                            <span className="w-11 shrink-0 select-none text-right pr-2.5 py-0.5 text-[11px] text-slate-400 bg-slate-950/50 border-r border-slate-800 tabular-nums">
+                              {row.leftLineNumber ?? ''}
+                            </span>
+                            <span className={`w-6 shrink-0 select-none text-center py-0.5 font-bold ${markerColor}`}>
+                              {marker}
+                            </span>
+                            <span className="px-2 py-0.5 whitespace-pre">
+                              {row.kind === 'added' ? ' ' : row.leftText || ' '}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Diff Pane */}
+              <div className="min-w-0 flex flex-col">
+                <div className="px-4 py-2 bg-slate-950/50 border-b border-slate-800 flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-200">
+                    Версия 2 · optimized_module.js
+                  </span>
+                  <span className="font-mono text-slate-400 tabular-nums">
+                    {afterCode.split('\n').length} строк
+                  </span>
+                </div>
+                <div
+                  ref={rightDiffScrollRef}
+                  aria-label="Правая панель различий"
+                  onScroll={() =>
+                    syncScrollPane(rightDiffScrollRef.current, leftDiffScrollRef.current, false)
+                  }
+                  className="h-[440px] overflow-auto font-mono text-xs leading-[1.6]"
+                >
+                  <div className="min-w-max">
+                    {visibleDiffRows.length === 0 ? (
+                      <div className="p-6 text-slate-400">Различий между версиями не обнаружено.</div>
+                    ) : (
+                      visibleDiffRows.map((row, idx) => {
+                        const rowBg =
+                          row.kind === 'added'
+                            ? 'bg-emerald-500/20 text-emerald-100 border-l-2 border-emerald-500'
+                            : row.kind === 'modified'
+                            ? 'bg-emerald-500/15 text-emerald-100 border-l-2 border-emerald-400'
+                            : row.kind === 'removed'
+                            ? 'bg-slate-950/80 text-slate-600 border-l-2 border-slate-800'
+                            : 'text-slate-200 border-l-2 border-transparent';
+                        const marker =
+                          row.kind === 'added'
+                            ? '+'
+                            : row.kind === 'modified'
+                            ? '~'
+                            : ' ';
+                        const markerColor =
+                          row.kind === 'added'
+                            ? 'text-emerald-300 bg-emerald-500/15'
+                            : row.kind === 'modified'
+                            ? 'text-emerald-300 bg-emerald-500/15'
+                            : 'text-slate-600';
+
+                        return (
+                          <div key={`r-${idx}`} className={`flex items-stretch ${rowBg}`}>
+                            <span className="w-11 shrink-0 select-none text-right pr-2.5 py-0.5 text-[11px] text-slate-400 bg-slate-950/50 border-r border-slate-800 tabular-nums">
+                              {row.rightLineNumber ?? ''}
+                            </span>
+                            <span className={`w-6 shrink-0 select-none text-center py-0.5 font-bold ${markerColor}`}>
+                              {marker}
+                            </span>
+                            <span className="px-2 py-0.5 whitespace-pre">
+                              {row.kind === 'removed' ? ' ' : row.rightText || ' '}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {codeViewMode === 'recommended' && (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Код, полностью изменённый в соответствии с рекомендациями
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  MI: {beforeMetrics.maintainabilityIndex} → {recommendedResult.metrics.maintainabilityIndex} · Нарушений стандарта: {beforeFindingsCount} → {recommendedResult.findings.length}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyRecommended}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copiedRecommended ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedRecommended ? 'Скопировано' : 'Копировать код'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApplyRecommendedCode(recommendedResult.code)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Применить в Версию 2
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12">
+              <div className="lg:col-span-4 p-4 bg-slate-50 border-b lg:border-b-0 lg:border-r border-slate-200 space-y-3">
+                <p className="text-xs font-semibold text-slate-800">
+                  Выполненные преобразования ({recommendedResult.appliedTransformations.length})
+                </p>
+                <ul className="space-y-2 text-xs text-slate-700">
+                  {recommendedResult.appliedTransformations.map((step, i) => (
+                    <li key={i} className="flex items-start gap-2 leading-relaxed">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 mt-0.5 shrink-0" />
+                      <span>{step}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="lg:col-span-8 bg-slate-900 text-slate-100 h-[380px] overflow-auto flex font-mono text-xs leading-[1.6]">
+                <div
+                  aria-hidden="true"
+                  className="select-none py-4 px-3 text-right text-[11px] text-slate-500 bg-slate-950/40 border-r border-slate-800 tabular-nums shrink-0"
+                >
+                  {recommendedResult.code.split('\n').map((_, idx) => (
+                    <div key={idx}>{idx + 1}</div>
+                  ))}
+                </div>
+                <pre className="p-4 whitespace-pre text-slate-100 flex-1">
+                  {recommendedResult.code}
+                </pre>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Function-Level Decomposition Table */}

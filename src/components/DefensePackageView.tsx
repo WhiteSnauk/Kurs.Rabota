@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileDown,
   FileSpreadsheet,
   Loader2,
   Printer,
@@ -24,6 +25,9 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 interface DefensePackageViewProps {
   context: DefenseContext;
   onUpdateMeta: (meta: StudentMeta) => void;
+  onExportPdf: () => Promise<void>;
+  isExportingPdf: boolean;
+  pdfStatusMsg: string | null;
 }
 
 type DocTab = 'report' | 'protocol' | 'note' | 'slides' | 'git';
@@ -31,6 +35,9 @@ type DocTab = 'report' | 'protocol' | 'note' | 'slides' | 'git';
 export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
   context,
   onUpdateMeta,
+  onExportPdf,
+  isExportingPdf,
+  pdfStatusMsg,
 }) => {
   const [activeDoc, setActiveDoc] = useState<DocTab>('report');
   const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted');
@@ -357,23 +364,41 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
             </button>
             <button
               type="button"
+              disabled={isExportingPdf}
+              onClick={() => onExportPdf()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+            >
+              {isExportingPdf ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Генерация PDF...
+                </>
+              ) : (
+                <>
+                  <FileDown className="w-3.5 h-3.5" />
+                  Скачать PDF (код + инспекция)
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={handlePrint}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              Печать / PDF
+              Печать
             </button>
           </div>
         </div>
 
-        {exportStatusMsg && (
+        {(exportStatusMsg || pdfStatusMsg) && (
           <div
             role="status"
             aria-live="polite"
             className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 flex items-center gap-2 text-xs font-medium text-emerald-900 no-print"
           >
             <Check className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span>{exportStatusMsg}</span>
+            <span>{pdfStatusMsg ?? exportStatusMsg}</span>
           </div>
         )}
 

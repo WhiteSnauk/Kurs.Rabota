@@ -33,7 +33,7 @@ function calculateOrderSummary(items, userType, coupon, region, isExpress) {
         }
       }
       if (coupon == 'SPRING20') {
-        discount = discount + total * 0.08;
+        discount = total * 0.08;
       } else if (coupon == 'WELCOME') {
         if (total > 2000) {
           discount = discount + 300;
@@ -90,21 +90,28 @@ const REGION_STANDARD_FEE = 500;
 const REGION_FREE_THRESHOLD = 5000;
 
 /**
- * Вычисляет базовую стоимость позиций заказа с проверкой корректности.
+ * Проверяет массив товарных позиций заказа с помощью Guard Clauses.
+ * @param {Array<{price: number, qty: number}>} items Список товаров
+ */
+function validateOrderItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('Список товаров не должен быть пустым');
+  }
+  for (const item of items) {
+    if (!item || item.price <= 0 || item.qty <= 0) {
+      throw new Error('Цена и количество товара должны быть положительными');
+    }
+  }
+}
+
+/**
+ * Вычисляет базовую стоимость проверенных позиций заказа.
  * @param {Array<{price: number, qty: number}>} items Список товаров
  * @returns {number} Сумма заказа без скидок
  */
 function calculateSubtotal(items) {
-  if (!Array.isArray(items) || items.length === 0) {
-    throw new Error('Список товаров не должен быть пустым');
-  }
-
-  return items.reduce((sum, item) => {
-    if (!item || item.price <= 0 || item.qty <= 0) {
-      throw new Error('Цена и количество товара должны быть положительными');
-    }
-    return sum + item.price * item.qty;
-  }, 0);
+  validateOrderItems(items);
+  return items.reduce((sum, item) => sum + item.price * item.qty, 0);
 }
 
 /**
@@ -156,7 +163,11 @@ function calculateDeliveryFee(taxableAmount, region, isExpress) {
 
 /**
  * Формирует итоговый расчёт заказа с налогами и доставкой.
- * @param {object} orderInput Входные параметры заказа
+ * @param {Array<{price: number, qty: number}>} items Список позиций заказа
+ * @param {string} userType Статус клиента
+ * @param {string} coupon Промокод
+ * @param {string} region Код региона доставки
+ * @param {boolean} isExpress Признак экспресс-доставки
  * @returns {{subtotal: number, discount: number, tax: number, delivery: number, finalTotal: number}}
  */
 function calculateOrderSummary(items, userType, coupon, region, isExpress) {

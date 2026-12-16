@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { analyzeCodeMetrics, compareMetrics } from './analysis/metricsEngine';
 import { inspectCode } from './analysis/inspectionEngine';
+import { generateInspectionAndCodePdfBlob } from './analysis/pdfExporter';
 import { CASE_STUDY_PRESETS } from './analysis/presets';
 import { estimateBranchCoverage, runTestScenarios } from './analysis/testRunner';
 import {
@@ -28,21 +29,76 @@ import { DefensePackageView } from './components/DefensePackageView';
 type NavTab = 'metrics' | 'inspection' | 'tests' | 'recommendations' | 'defense';
 
 const STORAGE_KEYS = {
-  meta: 'metrikakod_student_meta_v1',
-  manualFindings: 'metrikakod_manual_findings_v1',
-  statusOverrides: 'metrikakod_status_overrides_v1',
-  customScenarios: 'metrikakod_custom_scenarios_v1',
+  meta: 'metrikakod_student_meta_v2',
+  manualFindings: 'metrikakod_manual_findings_v2',
+  statusOverrides: 'metrikakod_status_overrides_v2',
+  customScenarios: 'metrikakod_custom_scenarios_v2',
 };
 
 const DEFAULT_META: StudentMeta = {
   projectTitle: 'Оценка качества программного средства с помощью метрик и инспектирования кода',
   studentName: 'Иванов Алексей Сергеевич',
-  groupName: 'ИСП-401',
-  supervisorName: 'Петрова Е. В., к.т.н., доцент',
-  organizationName: 'Колледж / Университет информационных технологий',
+  groupName: 'ИСП-431',
+  supervisorName: 'Роман Владимирович',
+  organizationName: 'НЭМК',
   year: '2026',
-  repoUrl: 'https://github.com/student/metrika-kod-quality-audit',
+  repoUrl: 'https://github.com/WhiteSnauk/Kurs.Rabota',
 };
+
+const DEFAULT_MANUAL_FINDINGS: InspectionFinding[] = [
+  {
+    id: 'MAN-01',
+    ruleId: 'ST-03',
+    ruleTitle: 'Глубокая вложенность блоков (> 3 уровней)',
+    standardRef: 'ESLint max-depth / Clean Code',
+    severity: 'Критический',
+    line: 8,
+    snippet: 'if (items != null && items.length > 0) { for (var i = 0; ...)',
+    message: 'Глубокие вложенные if/else внутри try-блока затрудняют чтение и анализ ветвей исполнения.',
+    recommendation: 'Заменить вложенность на Guard Clauses и декомпозировать шаги расчёта на отдельные функции.',
+    status: 'Выявлено',
+    source: 'Ручная инспекция',
+  },
+  {
+    id: 'MAN-02',
+    ruleId: 'ST-07',
+    ruleTitle: 'Подавление исключений и отсутствие валидации пустой корзины',
+    standardRef: 'ISO 25010 (Надёжность / Устойчивость к ошибкам)',
+    severity: 'Критический',
+    line: 61,
+    snippet: '} else { return null; }',
+    message: 'Отсутствует явная валидация items.length === 0: вместо ошибки валидации возвращается null.',
+    recommendation: 'Вынести проверку массива items в validateOrderItems() с явным throw new Error(...).',
+    status: 'Выявлено',
+    source: 'Ручная инспекция',
+  },
+  {
+    id: 'MAN-03',
+    ruleId: 'ST-07',
+    ruleTitle: 'Отсутствие проверки некорректной цены и количества (price <= 0)',
+    standardRef: 'ISO 25010 (Надёжность / Целостность данных)',
+    severity: 'Средний',
+    line: 12,
+    snippet: "} else { console.log('bad item'); }",
+    message: 'При price <= 0 или qty <= 0 позиция молча пропускается через console.log вместо отклонения заказа.',
+    recommendation: 'Прерывать расчёт информативным исключением при обнаружении товара с price <= 0 или qty <= 0.',
+    status: 'Выявлено',
+    source: 'Ручная инспекция',
+  },
+  {
+    id: 'MAN-04',
+    ruleId: 'ST-04',
+    ruleTitle: 'Перезапись скидки VIP-клиента при применении промокода SPRING20',
+    standardRef: 'Логическая корректность / Code Review',
+    severity: 'Критический',
+    line: 27,
+    snippet: "if (coupon == 'SPRING20') { discount = total * 0.08; }",
+    message: 'Оператор «=» вместо «+=» затирает уже начисленную скидку клиента и нарушает лимит суммирования.',
+    recommendation: 'Вынести расчёт скидок в изолированную функцию calculateDiscount() с проверкой потолка MAX_DISCOUNT_RATIO.',
+    status: 'Выявлено',
+    source: 'Ручная инспекция',
+  },
+];
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
@@ -98,6 +154,10 @@ export default function App() {
   const [lastTestedAt, setLastTestedAt] = useState<string>(() => nowTimeStr());
   const testTimersRef = useRef<number[]>([]);
 
+  // PDF export state
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [pdfStatusMsg, setPdfStatusMsg] = useState<string | null>(null);
+
   useEffect(() => {
     return () => {
       analysisTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -110,7 +170,7 @@ export default function App() {
     readStorage<StudentMeta>(STORAGE_KEYS.meta, DEFAULT_META)
   );
   const [manualFindings, setManualFindings] = useState<InspectionFinding[]>(() =>
-    readStorage<InspectionFinding[]>(STORAGE_KEYS.manualFindings, [])
+    readStorage<InspectionFinding[]>(STORAGE_KEYS.manualFindings, DEFAULT_MANUAL_FINDINGS)
   );
   const [statusOverrides, setStatusOverrides] = useState<Record<string, FindingStatus>>(() =>
     readStorage<Record<string, FindingStatus>>(STORAGE_KEYS.statusOverrides, {})
@@ -229,6 +289,62 @@ export default function App() {
       activePreset.afterCode,
       'Исходный пример восстановлен и проанализирован'
     );
+  };
+
+  const handleApplyRecommendedCode = (recommendedCode: string) => {
+    setAfterCodeDraft(recommendedCode);
+    setActiveTab('metrics');
+    triggerTimedAnalysis(
+      beforeCodeDraft,
+      recommendedCode,
+      'Код, изменённый по рекомендациям, подставлен в Версию 2 и проанализирован'
+    );
+  };
+
+  const handleExportPdf = async (
+    overrideCode?: string,
+    appliedTransformations?: string[]
+  ) => {
+    setIsExportingPdf(true);
+    setPdfStatusMsg(null);
+    try {
+      const targetCode = overrideCode ?? analyzedAfterCode;
+      const targetAfterMetrics = overrideCode ? analyzeCodeMetrics(targetCode) : afterMetrics;
+      const targetAfterFindings = overrideCode ? inspectCode(targetCode) : afterFindings;
+      const targetDeltas = overrideCode
+        ? compareMetrics(beforeMetrics, targetAfterMetrics)
+        : deltas;
+
+      const blob = await generateInspectionAndCodePdfBlob({
+        presetTitle: activePreset.title,
+        meta,
+        beforeMetrics,
+        afterMetrics: targetAfterMetrics,
+        deltas: targetDeltas,
+        beforeFindings,
+        afterFindings: targetAfterFindings,
+        manualFindings,
+        refactoredCode: targetCode,
+        appliedTransformations,
+      });
+
+      const filename = 'otchet-kod-i-inspekciya.pdf';
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setPdfStatusMsg(`PDF-документ «${filename}» (код и результаты инспекции) успешно сформирован и скачан.`);
+    } catch (err) {
+      console.error(err);
+      setPdfStatusMsg('Не удалось сформировать PDF-документ. Повторите попытку.');
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   const handleUpdateFindingStatus = (id: string, status: FindingStatus) => {
@@ -442,10 +558,18 @@ export default function App() {
               onSelectPreset={handleSelectPreset}
               beforeCode={beforeCodeDraft}
               afterCode={afterCodeDraft}
+              analyzedBeforeCode={analyzedBeforeCode}
+              analyzedAfterCode={analyzedAfterCode}
+              preferredBeforeCode={activePreset.beforeCode}
+              preferredAfterCode={activePreset.afterCode}
               onBeforeCodeChange={setBeforeCodeDraft}
               onAfterCodeChange={setAfterCodeDraft}
+              onApplyRecommendedCode={handleApplyRecommendedCode}
               onRunAnalysis={handleRunAnalysis}
               onResetPreset={handleResetPreset}
+              onExportPdf={handleExportPdf}
+              isExportingPdf={isExportingPdf}
+              pdfStatusMsg={pdfStatusMsg}
               beforeMetrics={beforeMetrics}
               afterMetrics={afterMetrics}
               deltas={deltas}
@@ -468,6 +592,9 @@ export default function App() {
               onUpdateFindingStatus={handleUpdateFindingStatus}
               onAddManualFinding={handleAddManualFinding}
               onDeleteManualFinding={handleDeleteManualFinding}
+              onExportPdf={() => handleExportPdf()}
+              isExportingPdf={isExportingPdf}
+              pdfStatusMsg={pdfStatusMsg}
             />
           )}
 
@@ -491,10 +618,18 @@ export default function App() {
 
           {activeTab === 'recommendations' && (
             <RecommendationsView
+              analyzedBeforeCode={analyzedBeforeCode}
+              preferredBeforeCode={activePreset.beforeCode}
+              preferredAfterCode={activePreset.afterCode}
               beforeMetrics={beforeMetrics}
               afterMetrics={afterMetrics}
               beforeFindings={beforeFindings}
               afterFindings={afterFindings}
+              lastAnalyzedAt={lastAnalyzedAt}
+              onApplyRecommendedCode={handleApplyRecommendedCode}
+              onExportPdf={handleExportPdf}
+              isExportingPdf={isExportingPdf}
+              pdfStatusMsg={pdfStatusMsg}
             />
           )}
 
@@ -515,6 +650,9 @@ export default function App() {
                 coverageAfter,
               }}
               onUpdateMeta={setMeta}
+              onExportPdf={() => handleExportPdf()}
+              isExportingPdf={isExportingPdf}
+              pdfStatusMsg={pdfStatusMsg}
             />
           )}
         </main>
