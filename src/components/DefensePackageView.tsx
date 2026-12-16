@@ -5,6 +5,8 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileSpreadsheet,
+  Loader2,
   Printer,
 } from 'lucide-react';
 import {
@@ -15,7 +17,9 @@ import {
   generateMetricsReportMarkdown,
   generatePresentationSlides,
 } from '../analysis/documentGenerators';
+import { generateDocxBlob, generatePptxBlob } from '../analysis/officeExporters';
 import { StudentMeta } from '../analysis/types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface DefensePackageViewProps {
   context: DefenseContext;
@@ -29,8 +33,11 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
   onUpdateMeta,
 }) => {
   const [activeDoc, setActiveDoc] = useState<DocTab>('report');
+  const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted');
   const [slideIndex, setSlideIndex] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isExportingOffice, setIsExportingOffice] = useState(false);
+  const [exportStatusMsg, setExportStatusMsg] = useState<string | null>(null);
 
   const reportMd = useMemo(() => generateMetricsReportMarkdown(context), [context]);
   const protocolMd = useMemo(() => generateInspectionProtocolMarkdown(context), [context]);
@@ -75,7 +82,6 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
       setCopiedKey(activeDoc);
       setTimeout(() => setCopiedKey(null), 2000);
     } catch {
-      // Fallback textarea copy if clipboard API is restricted
       const el = document.createElement('textarea');
       el.value = activeMarkdown;
       document.body.appendChild(el);
@@ -99,6 +105,55 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadOffice = async () => {
+    setIsExportingOffice(true);
+    setExportStatusMsg(null);
+    try {
+      if (activeDoc === 'slides') {
+        const blob = await generatePptxBlob(context);
+        const filename = 'prezentaciya-k-zashchite.pptx';
+        triggerBlobDownload(blob, filename);
+        setExportStatusMsg(`Презентация «${filename}» (10 слайдов) успешно сформирована и загружена.`);
+      } else {
+        const docTitle =
+          activeDoc === 'report'
+            ? 'Отчёт о метриках качества'
+            : activeDoc === 'protocol'
+            ? 'Протокол инспекции кода'
+            : activeDoc === 'note'
+            ? 'Пояснительная записка'
+            : 'Руководство по Git-репозиторию';
+        const docxFilename =
+          activeDoc === 'report'
+            ? 'otchet-metriki-kachestva.docx'
+            : activeDoc === 'protocol'
+            ? 'protokol-inspekcii-koda.docx'
+            : activeDoc === 'note'
+            ? 'poyasnitelnaya-zapiska.docx'
+            : 'git-structure-guide.docx';
+
+        const blob = await generateDocxBlob(docTitle, activeMarkdown);
+        triggerBlobDownload(blob, docxFilename);
+        setExportStatusMsg(`Документ Word «${docxFilename}» успешно сформирован и загружен.`);
+      }
+    } catch {
+      setExportStatusMsg('Не удалось сформировать файл. Попробуйте повторить выгрузку.');
+    } finally {
+      setIsExportingOffice(false);
+    }
+  };
+
   const handlePrint = () => {
     window.print();
   };
@@ -110,19 +165,19 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
     });
   };
 
+  const slideProgressPct = Math.round(((slideIndex + 1) / slides.length) * 100);
+
   return (
     <div className="space-y-6">
       {/* Editable Defense Metadata Form */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 no-print">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Реквизиты титульного листа и отчётных документов
-            </h2>
-            <p className="text-xs text-slate-500">
-              Изменения автоматически подставляются в отчёт, протокол инспекции, пояснительную записку и презентацию
-            </p>
-          </div>
+      <section className="bg-white border border-slate-200 rounded-xl p-5 no-print">
+        <div className="mb-4">
+          <h2 className="text-base font-semibold text-slate-900">
+            Реквизиты титульного листа и отчётных документов
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Изменения автоматически подставляются в отчёт, протокол инспекции, пояснительную записку и презентацию
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -135,7 +190,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               type="text"
               value={context.meta.studentName}
               onChange={(e) => updateField('studentName', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -148,7 +203,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               type="text"
               value={context.meta.groupName}
               onChange={(e) => updateField('groupName', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -161,7 +216,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               type="text"
               value={context.meta.supervisorName}
               onChange={(e) => updateField('supervisorName', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -174,7 +229,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               type="text"
               value={context.meta.organizationName}
               onChange={(e) => updateField('organizationName', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -187,7 +242,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               type="text"
               value={context.meta.repoUrl}
               onChange={(e) => updateField('repoUrl', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -200,16 +255,16 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               type="text"
               value={context.meta.year}
               onChange={(e) => updateField('year', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
         </div>
       </section>
 
       {/* Document Tabs & Export Toolbar */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden print-container">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 no-print">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md overflow-x-auto max-w-full">
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             {(
               [
                 { id: 'report', label: 'Отчёт о метриках' },
@@ -223,7 +278,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveDoc(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeDoc === tab.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -235,10 +290,37 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {activeDoc !== 'slides' && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg mr-1">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('formatted')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    viewMode === 'formatted'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Оформленный вид
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('raw')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    viewMode === 'raw'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Markdown
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copiedKey === activeDoc ? (
                 <Check className="w-3.5 h-3.5 text-emerald-700" />
@@ -250,15 +332,33 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
             <button
               type="button"
               onClick={handleDownload}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Скачать .md
             </button>
             <button
               type="button"
+              disabled={isExportingOffice}
+              onClick={handleDownloadOffice}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+            >
+              {isExportingOffice ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Формируем файл...
+                </>
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  {activeDoc === 'slides' ? 'Скачать .pptx' : 'Скачать .docx (Word)'}
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               Печать / PDF
@@ -266,54 +366,79 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
           </div>
         </div>
 
+        {exportStatusMsg && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 flex items-center gap-2 text-xs font-medium text-emerald-900 no-print"
+          >
+            <Check className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{exportStatusMsg}</span>
+          </div>
+        )}
+
         {/* Document Content */}
         {activeDoc === 'slides' ? (
           <div className="p-6 space-y-6">
-            {/* Interactive Slide Frame */}
-            <div className="border border-slate-200 rounded-lg bg-slate-50 p-6 md:p-10 min-h-[380px] flex flex-col justify-between">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-mono tabular-nums">
-                  <span className="whitespace-nowrap">Слайд {currentSlide.number} из {slides.length}</span>
-                  <span>{context.meta.studentName} · {context.meta.groupName}</span>
-                </div>
-
-                <h3 className="mt-4 text-xl md:text-2xl font-semibold text-slate-900 leading-snug max-w-3xl">
-                  {currentSlide.title}
-                </h3>
-                <p className="mt-1.5 text-sm text-slate-600">{currentSlide.subtitle}</p>
-
-                <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  <ul
-                    className={`${
-                      currentSlide.highlightMetric ? 'lg:col-span-8' : 'lg:col-span-12'
-                    } space-y-3 text-sm text-slate-800 list-disc pl-5`}
-                  >
-                    {currentSlide.bullets.map((bullet, idx) => (
-                      <li key={idx} className="leading-relaxed">
-                        {bullet}
-                      </li>
-                    ))}
-                  </ul>
-
-                  {currentSlide.highlightMetric && (
-                    <div className="lg:col-span-4 bg-white border border-slate-200 rounded-md p-5">
-                      <p className="text-xs font-medium text-slate-500">
-                        {currentSlide.highlightMetric.label}
-                      </p>
-                      <p className="mt-2 text-2xl font-semibold font-mono tabular-nums text-blue-700">
-                        {currentSlide.highlightMetric.value}
-                      </p>
-                      <p className="mt-1.5 text-xs text-slate-500">
-                        {currentSlide.highlightMetric.caption}
-                      </p>
-                    </div>
-                  )}
-                </div>
+            {/* Widescreen Presentation Stage */}
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+              {/* Slide Top Accent Strip */}
+              <div className="bg-slate-900 text-slate-200 px-6 md:px-10 py-4 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                  Слайд {currentSlide.number} из {slides.length}
+                </span>
+                <span className="text-xs text-slate-300">
+                  {context.meta.studentName} · {context.meta.groupName}
+                </span>
               </div>
 
-              <div className="mt-8 pt-4 border-t border-slate-200 text-xs text-slate-600">
-                <span className="font-semibold text-slate-800">Речь выступающего: </span>
-                {currentSlide.speakerNotes}
+              <div className="h-1 w-full bg-slate-100">
+                <div
+                  className="h-full bg-blue-700 transition-[width] duration-300"
+                  style={{ width: `${slideProgressPct}%` }}
+                />
+              </div>
+
+              <div className="p-6 md:p-10 min-h-[340px] flex flex-col justify-between bg-slate-50/40">
+                <div>
+                  <h3 className="text-xl md:text-2xl font-bold text-slate-900 leading-snug max-w-3xl">
+                    {currentSlide.title}
+                  </h3>
+                  <p className="mt-1.5 text-sm text-slate-600">{currentSlide.subtitle}</p>
+
+                  <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <ul
+                      className={`${
+                        currentSlide.highlightMetric ? 'lg:col-span-8' : 'lg:col-span-12'
+                      } space-y-3 text-sm text-slate-800 list-disc pl-5`}
+                    >
+                      {currentSlide.bullets.map((bullet, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          {bullet}
+                        </li>
+                      ))}
+                    </ul>
+
+                    {currentSlide.highlightMetric && (
+                      <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5">
+                        <p className="text-xs font-medium text-slate-500">
+                          {currentSlide.highlightMetric.label}
+                        </p>
+                        <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-blue-700">
+                          {currentSlide.highlightMetric.value}
+                        </p>
+                        <p className="mt-1.5 text-xs text-slate-500">
+                          {currentSlide.highlightMetric.caption}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-8 pt-4 border-t border-slate-200 text-xs text-slate-600 leading-relaxed">
+                  <span className="font-semibold text-slate-800">Речь выступающего: </span>
+                  {currentSlide.speakerNotes}
+                </div>
               </div>
             </div>
 
@@ -324,7 +449,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
                   type="button"
                   disabled={slideIndex === 0}
                   onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   Предыдущий слайд
@@ -333,7 +458,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
                   type="button"
                   disabled={slideIndex === slides.length - 1}
                   onClick={() => setSlideIndex((i) => Math.min(slides.length - 1, i + 1))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                 >
                   Следующий слайд
                   <ChevronRight className="w-4 h-4" />
@@ -347,7 +472,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
                     type="button"
                     onClick={() => setSlideIndex(idx)}
                     aria-label={`Перейти к слайду ${s.number}`}
-                    className={`w-8 h-8 text-xs font-mono tabular-nums font-medium rounded border transition-colors cursor-pointer ${
+                    className={`w-8 h-8 text-xs font-mono tabular-nums font-medium rounded-md border transition-colors cursor-pointer ${
                       idx === slideIndex
                         ? 'bg-blue-700 text-white border-blue-700'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -359,9 +484,13 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               </div>
             </div>
           </div>
+        ) : viewMode === 'formatted' ? (
+          <div className="p-6 md:p-8 bg-white">
+            <MarkdownRenderer markdown={activeMarkdown} />
+          </div>
         ) : (
           <div className="p-6">
-            <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 rounded-md p-5 overflow-x-auto">
+            <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 rounded-lg p-5 overflow-x-auto">
               {activeMarkdown}
             </pre>
           </div>

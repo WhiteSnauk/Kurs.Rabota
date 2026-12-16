@@ -4,6 +4,11 @@ import { analyzeCodeMetrics, compareMetrics } from './metricsEngine';
 import { inspectCode } from './inspectionEngine';
 import { CASE_STUDY_PRESETS } from './presets';
 import { runTestScenarios, estimateBranchCoverage } from './testRunner';
+import {
+  generateExplanatoryNoteMarkdown,
+  generateMetricsReportMarkdown,
+} from './documentGenerators';
+import { generateDocxUint8Array, generatePptxUint8Array } from './officeExporters';
 
 test('metricsEngine accurately measures Before vs After complexity and maintainability improvement', () => {
   const orderPreset = CASE_STUDY_PRESETS[0];
@@ -63,7 +68,6 @@ test('inspectionEngine detects standard violations in legacy code and clears the
   assert.ok(ruleIdsBefore.has('ST-07'), 'Should detect swallowing catch');
   assert.ok(ruleIdsBefore.has('ST-10'), 'Should detect console.log');
 
-  // After code should have zero critical or medium standard violations (except optional param count if 5)
   const criticalAfter = afterFindings.filter((f) => f.severity === 'Критический');
   assert.equal(criticalAfter.length, 0, 'After code should have zero critical findings');
 });
@@ -98,4 +102,57 @@ test('testRunner executes all built-in scenarios on After code with 100% pass ra
     );
     assert.ok(covAfter >= covBefore, 'Coverage or pass ratio should be maintained or improved');
   }
+});
+
+test('officeExporters generate valid OpenXML .docx and .pptx binary archives', async () => {
+  const preset = CASE_STUDY_PRESETS[0];
+  const beforeMetrics = analyzeCodeMetrics(preset.beforeCode);
+  const afterMetrics = analyzeCodeMetrics(preset.afterCode);
+  const deltas = compareMetrics(beforeMetrics, afterMetrics);
+  const beforeFindings = inspectCode(preset.beforeCode);
+  const afterFindings = inspectCode(preset.afterCode);
+  const testResults = runTestScenarios(preset.beforeCode, preset.afterCode, preset.testScenarios);
+
+  const ctx = {
+    presetTitle: preset.title,
+    meta: {
+      projectTitle: 'Тема 6',
+      studentName: 'Иванов Алексей Сергеевич',
+      groupName: 'ИСП-401',
+      supervisorName: 'Петрова Е. В.',
+      organizationName: 'Колледж ИТ',
+      year: '2026',
+      repoUrl: 'https://github.com/student/repo',
+    },
+    beforeMetrics,
+    afterMetrics,
+    deltas,
+    beforeFindings,
+    afterFindings,
+    manualFindings: [],
+    scenarios: preset.testScenarios,
+    testResults,
+    coverageBefore: 30,
+    coverageAfter: 85,
+  };
+
+  const reportMd = generateMetricsReportMarkdown(ctx);
+  const noteMd = generateExplanatoryNoteMarkdown(ctx);
+
+  const reportDocx = await generateDocxUint8Array('Отчёт о метриках', reportMd);
+  const noteDocx = await generateDocxUint8Array('Пояснительная записка', noteMd);
+  const pptxBytes = await generatePptxUint8Array(ctx);
+
+  // OOXML files (.docx and .pptx) are ZIP archives starting with PK (0x50, 0x4B)
+  assert.ok(reportDocx.length > 1000, 'Report DOCX should be non-empty');
+  assert.equal(reportDocx[0], 0x50);
+  assert.equal(reportDocx[1], 0x4b);
+
+  assert.ok(noteDocx.length > 1000, 'Explanatory note DOCX should be non-empty');
+  assert.equal(noteDocx[0], 0x50);
+  assert.equal(noteDocx[1], 0x4b);
+
+  assert.ok(pptxBytes.length > 5000, 'Presentation PPTX should be non-empty');
+  assert.equal(pptxBytes[0], 0x50);
+  assert.equal(pptxBytes[1], 0x4b);
 });

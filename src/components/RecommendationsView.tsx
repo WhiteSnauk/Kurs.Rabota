@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, ArrowRight } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { CodeMetrics, InspectionFinding } from '../analysis/types';
 
 interface RecommendationsViewProps {
@@ -17,7 +17,7 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
 }) => {
   const recommendations = [
     {
-      id: 'REC-01',
+      index: '01.',
       competency: 'ПК 2.1 · Архитектура и проектирование модулей',
       title: 'Декомпозиция монолитных функций по принципу единственной ответственности (SRP)',
       rationale: `В исходном модуле максимальная длина функции составляла ${beforeMetrics.maxFunctionLength} строк при цикломатической сложности ${beforeMetrics.maxCyclomaticComplexity}. После выделения ${afterMetrics.functionCount} специализированных функций сложность снизилась до ${afterMetrics.maxCyclomaticComplexity}.`,
@@ -26,7 +26,7 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
       gate: 'Длина функции ≤ 30 строк · Макс. сложность McCabe ≤ 10',
     },
     {
-      id: 'REC-02',
+      index: '02.',
       competency: 'ПК 2.4 · Инспектирование и снижение когнитивной сложности',
       title: 'Устранение глубокой вложенности паттерном Guard Clauses (ранние возвраты)',
       rationale: `Максимальная глубина вложенности уменьшена с ${beforeMetrics.maxNestingDepth} до ${afterMetrics.maxNestingDepth} уровней, когнитивная сложность снизилась с ${beforeMetrics.cognitiveComplexity} до ${afterMetrics.cognitiveComplexity} баллов.`,
@@ -35,7 +35,7 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
       gate: 'Глубина вложенности ≤ 3 уровней · Когнитивная сложность ≤ 15',
     },
     {
-      id: 'REC-03',
+      index: '03.',
       competency: 'ПК 2.5 · Сопровождение и стандартизация кодирования',
       title: 'Устранение «магических чисел» и нестрогих сравнений в бизнес-логике',
       rationale: `Число неименованных числовых литералов сокращено с ${beforeMetrics.magicNumbersCount} до ${afterMetrics.magicNumbersCount}. Общее число нарушений стандарта снизилось с ${beforeFindings.length} до ${afterFindings.length}.`,
@@ -44,7 +44,7 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
       gate: '0 использований var / == · 0 магических чисел в формулах',
     },
     {
-      id: 'REC-04',
+      index: '04.',
       competency: 'ПК 2.4 / ПК 2.5 · Надёжность и тестопригодность',
       title: 'Явная валидация входных данных вместо подавления ошибок в блоке catch',
       rationale:
@@ -76,16 +76,68 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
     },
   ];
 
+  const qualityGates = [
+    {
+      label: 'Цикломатическая сложность функции',
+      target: '≤ 10',
+      actual: String(afterMetrics.maxCyclomaticComplexity),
+      passed: afterMetrics.maxCyclomaticComplexity <= 10,
+    },
+    {
+      label: 'Максимальная глубина вложенности',
+      target: '≤ 3',
+      actual: String(afterMetrics.maxNestingDepth),
+      passed: afterMetrics.maxNestingDepth <= 3,
+    },
+    {
+      label: 'Индекс поддерживаемости (MI)',
+      target: '≥ 65',
+      actual: String(afterMetrics.maintainabilityIndex),
+      passed: afterMetrics.maintainabilityIndex >= 65,
+    },
+    {
+      label: 'Критические дефекты инспекции',
+      target: '0',
+      actual: String(afterFindings.filter((f) => f.severity === 'Критический').length),
+      passed: afterFindings.filter((f) => f.severity === 'Критический').length === 0,
+    },
+  ];
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      {/* Quality Gate Verification Strip */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <ShieldCheck className="w-4 h-4 text-blue-700" />
+          Контроль порогов приёмки кода (Quality Gate)
+        </div>
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {qualityGates.map((gate) => (
+            <div key={gate.label} className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
+              <p className="text-xs text-slate-500">{gate.label}</p>
+              <div className="mt-2 flex items-baseline justify-between font-mono tabular-nums">
+                <span className="text-xl font-bold text-slate-900">{gate.actual}</span>
+                <span
+                  className={`text-xs font-semibold ${
+                    gate.passed ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  норма {gate.target} · {gate.passed ? 'Пройден' : 'Проверить'}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Competency Alignment Strip */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5">
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
         <h2 className="text-base font-semibold text-slate-900">
           Соответствие работы профессиональным компетенциям (ПК 2.1, ПК 2.4, ПК 2.5)
         </h2>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
           {competencyMatrix.map((item) => (
-            <div key={item.code} className="p-4 bg-slate-50 border border-slate-200 rounded-md">
+            <div key={item.code} className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
               <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 font-mono">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 {item.code}
@@ -101,7 +153,7 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
       <section className="space-y-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Рекомендации по улучшению качества кода и внедрению Quality Gate
+            Рекомендации по улучшению качества кода
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Сформировано на основе реальных замеров метрик и выявленных отклонений от стандартов кодирования
@@ -111,12 +163,12 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {recommendations.map((rec) => (
             <article
-              key={rec.id}
-              className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4"
+              key={rec.index}
+              className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
             >
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="font-mono font-semibold text-slate-900">{rec.id}</span>
+                  <span className="font-mono font-semibold text-blue-700">{rec.index}</span>
                   <span>{rec.competency}</span>
                 </div>
                 <h3 className="text-sm font-semibold text-slate-900 leading-snug">

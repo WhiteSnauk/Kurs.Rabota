@@ -37,7 +37,6 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
   const [severityFilter, setSeverityFilter] = useState<'Все' | SeverityLevel>('Все');
   const [showRulesModal, setShowRulesModal] = useState(false);
 
-  // Manual finding form state
   const [ruleId, setRuleId] = useState('ST-01');
   const [lineInput, setLineInput] = useState('1');
   const [messageInput, setMessageInput] = useState('');
@@ -58,6 +57,17 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
   const criticalCount = combinedBefore.filter((f) => f.severity === 'Критический').length;
   const mediumCount = combinedBefore.filter((f) => f.severity === 'Средний').length;
   const lowCount = combinedBefore.filter((f) => f.severity === 'Низкий').length;
+
+  const eliminationRate =
+    combinedBefore.length > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(((combinedBefore.length - afterFindings.length) / combinedBefore.length) * 100)
+          )
+        )
+      : 100;
 
   const handleSubmitFinding = (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,7 +108,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
   const renderSeverityLabel = (severity: SeverityLevel) => {
     if (severity === 'Критический') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
           <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
           Критический
         </span>
@@ -106,7 +116,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
     }
     if (severity === 'Средний') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           Средний
         </span>
@@ -121,40 +131,48 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       {/* Inspection Summary Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">Замечаний в исходном коде</p>
-          <p className="mt-2 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
             {combinedBefore.length}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1.5 text-xs text-slate-500">
             Критич.: {criticalCount} · Средн.: {mediumCount} · Низк.: {lowCount}
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">После оптимизации</p>
-          <p className="mt-2 text-2xl font-semibold font-mono tabular-nums text-emerald-700">
-            {afterFindings.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Остаточных нарушений стандарта
-          </p>
+          <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
+            <span className="text-2xl font-bold text-emerald-700">
+              {afterFindings.length}
+            </span>
+            <span className="text-xs font-semibold text-emerald-700">
+              −{eliminationRate}% дефектов
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-emerald-600 transition-[width] duration-300"
+              style={{ width: `${eliminationRate}%` }}
+            />
+          </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">Стандарты проверки</p>
-          <p className="mt-2 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
             {CODING_STANDARD_RULES.length} правил
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1.5 text-xs text-slate-500">
             ISO/IEC 25010 · Clean Code · ESLint
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
+        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
           <div>
             <p className="text-xs font-medium text-slate-500">Справочник стандартов</p>
             <p className="mt-1 text-xs text-slate-600">
@@ -164,7 +182,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
           <button
             type="button"
             onClick={() => setShowRulesModal((prev) => !prev)}
-            className="mt-3 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 rounded hover:bg-blue-100 transition-colors self-start cursor-pointer"
+            className="mt-3 px-3.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-100 rounded-lg hover:bg-blue-100 transition-colors self-start cursor-pointer"
           >
             {showRulesModal ? 'Скрыть правила стандарта' : 'Показать правила стандарта'}
           </button>
@@ -173,7 +191,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
 
       {/* Expandable Standard Rules Reference */}
       {showRulesModal && (
-        <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
             <h3 className="text-sm font-semibold text-slate-900">
               Регламент инспектирования кода (ST-01 — ST-10)
@@ -183,15 +201,15 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-2 px-4">Код</th>
-                  <th className="py-2 px-3">Правило</th>
-                  <th className="py-2 px-3">Стандарт</th>
-                  <th className="py-2 px-4">Рекомендация</th>
+                  <th className="py-2.5 px-4">Код</th>
+                  <th className="py-2.5 px-3">Правило</th>
+                  <th className="py-2.5 px-3">Стандарт</th>
+                  <th className="py-2.5 px-4">Рекомендация</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {CODING_STANDARD_RULES.map((rule) => (
-                  <tr key={rule.id}>
+                  <tr key={rule.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-4 font-mono text-xs font-semibold text-slate-900">
                       {rule.id}
                     </td>
@@ -207,8 +225,8 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
       )}
 
       {/* Inspection Protocol Table */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               Протокол инспекции кода
@@ -219,11 +237,11 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
                 onClick={() => setVersionTab('before')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   versionTab === 'before'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -234,7 +252,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
               <button
                 type="button"
                 onClick={() => setVersionTab('after')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   versionTab === 'after'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -244,13 +262,13 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               {(['Все', 'Критический', 'Средний', 'Низкий'] as const).map((sev) => (
                 <button
                   key={sev}
                   type="button"
                   onClick={() => setSeverityFilter(sev)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     severityFilter === sev
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -264,14 +282,14 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
         </div>
 
         {filteredFindings.length === 0 ? (
-          <div className="p-8 text-center space-y-2">
-            <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-            <p className="text-sm font-medium text-slate-900">
+          <div className="p-10 text-center space-y-2">
+            <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
+            <p className="text-sm font-semibold text-slate-900">
               Нарушений стандарта по выбранному фильтру не обнаружено
             </p>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
               {versionTab === 'after'
-                ? 'Оптимизированный код соответствует всем автоматическим правилам инспектирования.'
+                ? 'Оптимизированный код полностью соответствует всем автоматическим правилам инспектирования.'
                 : 'Попробуйте выбрать другой уровень критичности или добавьте ручное замечание ниже.'}
             </p>
           </div>
@@ -280,41 +298,41 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <th className="py-2.5 px-4">ID / Правило</th>
-                  <th className="py-2.5 px-3">Критичность</th>
-                  <th className="py-2.5 px-3 text-right">Строка</th>
-                  <th className="py-2.5 px-3">Выявленное несоответствие</th>
-                  <th className="py-2.5 px-3">Рекомендация</th>
-                  <th className="py-2.5 px-4">Статус</th>
+                  <th className="py-3 px-4">ID / Правило</th>
+                  <th className="py-3 px-3">Критичность</th>
+                  <th className="py-3 px-3 text-right">Строка</th>
+                  <th className="py-3 px-3">Выявленное несоответствие</th>
+                  <th className="py-3 px-3">Рекомендация</th>
+                  <th className="py-3 px-4">Статус</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredFindings.map((finding) => (
-                  <tr key={finding.id} className="hover:bg-slate-50 align-top">
-                    <td className="py-3 px-4 whitespace-nowrap">
+                  <tr key={finding.id} className="hover:bg-slate-50/80 align-top">
+                    <td className="py-3.5 px-4 whitespace-nowrap">
                       <div className="font-mono text-xs font-semibold text-slate-900">
                         {finding.id} · {finding.ruleId}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">{finding.source}</div>
                     </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
+                    <td className="py-3.5 px-3 whitespace-nowrap">
                       {renderSeverityLabel(finding.severity)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-slate-700">
+                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-xs text-slate-700">
                       {finding.line}
                     </td>
-                    <td className="py-3 px-3 max-w-md">
+                    <td className="py-3.5 px-3 max-w-md">
                       <p className="text-slate-900 font-medium text-xs leading-relaxed">
                         {finding.message}
                       </p>
-                      <code className="block mt-1 px-2 py-1 bg-slate-100 rounded text-[11px] font-mono text-slate-600 truncate max-w-sm">
+                      <code className="block mt-1.5 px-2.5 py-1 bg-slate-900 rounded text-[11px] font-mono text-slate-200 truncate max-w-sm">
                         {finding.snippet}
                       </code>
                     </td>
-                    <td className="py-3 px-3 text-xs text-slate-600 max-w-xs leading-relaxed">
+                    <td className="py-3.5 px-3 text-xs text-slate-600 max-w-xs leading-relaxed">
                       {finding.recommendation}
                     </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
+                    <td className="py-3.5 px-4 whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         {versionTab === 'before' ? (
                           <select
@@ -326,7 +344,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
                                 e.target.value as FindingStatus
                               )
                             }
-                            className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            className="bg-white border border-slate-300 rounded-md px-2.5 py-1 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
                           >
                             <option value="Выявлено">Выявлено</option>
                             <option value="В работе">В работе</option>
@@ -358,7 +376,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
       </section>
 
       {/* Add Manual Inspection Finding Form */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5">
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
         <h3 className="text-sm font-semibold text-slate-900">
           Добавить замечание ручной инспекции в протокол
         </h3>
@@ -375,7 +393,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
               id="manual-rule"
               value={ruleId}
               onChange={(e) => setRuleId(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               {CODING_STANDARD_RULES.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -395,7 +413,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
               min={1}
               value={lineInput}
               onChange={(e) => setLineInput(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -409,7 +427,7 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
               placeholder="Например: дублирование расчёта ставки НДС в двух ветках условия"
               value={messageInput}
               onChange={(e) => setMessageInput(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -423,14 +441,14 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
               placeholder="Вынести расчёт налога в единую чистую функцию после вычисления налогооблагаемой базы"
               value={recommendationInput}
               onChange={(e) => setRecommendationInput(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-md px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
           <div className="md:col-span-3 flex items-end">
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Добавить замечание

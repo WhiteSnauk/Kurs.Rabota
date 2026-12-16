@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   ClipboardCheck,
@@ -54,6 +54,14 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function nowTimeStr(): string {
+  return new Date().toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('metrics');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -69,9 +77,33 @@ export default function App() {
   const [afterCodeDraft, setAfterCodeDraft] = useState<string>(activePreset.afterCode);
   const [analyzedBeforeCode, setAnalyzedBeforeCode] = useState<string>(activePreset.beforeCode);
   const [analyzedAfterCode, setAnalyzedAfterCode] = useState<string>(activePreset.afterCode);
-  const [lastAnalyzedAt, setLastAnalyzedAt] = useState<string>(() =>
-    new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const [lastAnalyzedAt, setLastAnalyzedAt] = useState<string>(() => nowTimeStr());
+
+  // Explicit loading & completion state for analysis
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisStage, setAnalysisStage] = useState('');
+  const [analysisProgress, setAnalysisProgress] = useState(0);
+  const [analysisCompletionMsg, setAnalysisCompletionMsg] = useState<string | null>(
+    'Анализ выполнен · Результаты расчёта метрик и инспекции готовы к просмотру'
   );
+  const analysisTimersRef = useRef<number[]>([]);
+
+  // Explicit loading & completion state for test runner
+  const [isRunningTests, setIsRunningTests] = useState(false);
+  const [testStage, setTestStage] = useState('');
+  const [testProgress, setTestProgress] = useState(0);
+  const [testCompletionMsg, setTestCompletionMsg] = useState<string | null>(
+    'Тестовые сценарии готовы · Нажмите «Запустить все тесты» для повторного прогона'
+  );
+  const [lastTestedAt, setLastTestedAt] = useState<string>(() => nowTimeStr());
+  const testTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      analysisTimersRef.current.forEach((id) => window.clearTimeout(id));
+      testTimersRef.current.forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
 
   // Persisted state
   const [meta, setMeta] = useState<StudentMeta>(() =>
@@ -127,7 +159,6 @@ export default function App() {
     )
   );
 
-  // Re-run tests whenever active preset or analyzed code or custom scenarios change
   useEffect(() => {
     setTestResults(runTestScenarios(analyzedBeforeCode, analyzedAfterCode, allScenarios));
   }, [analyzedBeforeCode, analyzedAfterCode, allScenarios]);
@@ -152,34 +183,51 @@ export default function App() {
     [afterMetrics.totalCyclomaticComplexity, allScenarios.length, testResults]
   );
 
+  const triggerTimedAnalysis = (nextBefore: string, nextAfter: string, summaryTitle: string) => {
+    analysisTimersRef.current.forEach((id) => window.clearTimeout(id));
+    analysisTimersRef.current = [];
+
+    setIsAnalyzing(true);
+    setAnalysisProgress(25);
+    setAnalysisStage('Лексический разбор исходного кода и подсчёт метрик размера...');
+
+    const t1 = window.setTimeout(() => {
+      setAnalysisProgress(65);
+      setAnalysisStage('Расчёт сложности McCabe, Холстеда и инспектирование по 10 правилам...');
+    }, 180);
+
+    const t2 = window.setTimeout(() => {
+      setAnalyzedBeforeCode(nextBefore);
+      setAnalyzedAfterCode(nextAfter);
+      setLastAnalyzedAt(nowTimeStr());
+      setAnalysisProgress(100);
+      setIsAnalyzing(false);
+      setAnalysisCompletionMsg(`${summaryTitle} · Можно просматривать обновлённые метрики и графики`);
+    }, 420);
+
+    analysisTimersRef.current = [t1, t2];
+  };
+
   const handleSelectPreset = (presetId: string) => {
     const found = CASE_STUDY_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
     setActivePresetId(presetId);
     setBeforeCodeDraft(found.beforeCode);
     setAfterCodeDraft(found.afterCode);
-    setAnalyzedBeforeCode(found.beforeCode);
-    setAnalyzedAfterCode(found.afterCode);
-    setLastAnalyzedAt(
-      new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    );
+    triggerTimedAnalysis(found.beforeCode, found.afterCode, `Модуль «${found.title}» проанализирован`);
   };
 
   const handleRunAnalysis = () => {
-    setAnalyzedBeforeCode(beforeCodeDraft);
-    setAnalyzedAfterCode(afterCodeDraft);
-    setLastAnalyzedAt(
-      new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    );
+    triggerTimedAnalysis(beforeCodeDraft, afterCodeDraft, 'Анализ успешно завершён');
   };
 
   const handleResetPreset = () => {
     setBeforeCodeDraft(activePreset.beforeCode);
     setAfterCodeDraft(activePreset.afterCode);
-    setAnalyzedBeforeCode(activePreset.beforeCode);
-    setAnalyzedAfterCode(activePreset.afterCode);
-    setLastAnalyzedAt(
-      new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    triggerTimedAnalysis(
+      activePreset.beforeCode,
+      activePreset.afterCode,
+      'Исходный пример восстановлен и проанализирован'
     );
   };
 
@@ -202,7 +250,31 @@ export default function App() {
   };
 
   const handleRunAllTests = () => {
-    setTestResults(runTestScenarios(analyzedBeforeCode, analyzedAfterCode, allScenarios));
+    testTimersRef.current.forEach((id) => window.clearTimeout(id));
+    testTimersRef.current = [];
+
+    setIsRunningTests(true);
+    setTestProgress(30);
+    setTestStage('Подготовка песочницы и входных параметров сценариев...');
+
+    const t1 = window.setTimeout(() => {
+      setTestProgress(70);
+      setTestStage('Выполнение сценариев на исходной и оптимизированной версиях...');
+    }, 180);
+
+    const t2 = window.setTimeout(() => {
+      const nextResults = runTestScenarios(analyzedBeforeCode, analyzedAfterCode, allScenarios);
+      setTestResults(nextResults);
+      const passedAfter = nextResults.filter((r) => r.passedAfter).length;
+      setLastTestedAt(nowTimeStr());
+      setTestProgress(100);
+      setIsRunningTests(false);
+      setTestCompletionMsg(
+        `Тестирование завершено · На оптимизированном коде пройдено ${passedAfter} из ${nextResults.length} сценариев`
+      );
+    }, 420);
+
+    testTimersRef.current = [t1, t2];
   };
 
   const handleAddScenario = (scenario: Omit<TestScenario, 'id'>) => {
@@ -237,39 +309,57 @@ export default function App() {
       {/* Mobile Drawer Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden no-print"
+          className="fixed inset-0 z-30 bg-slate-900/50 lg:hidden no-print"
           onClick={() => setMobileMenuOpen(false)}
           aria-hidden="true"
         />
       )}
 
-      {/* Left Sidebar Navigation (260px) */}
+      {/* Left Sidebar Navigation (260px, deep slate architectural chrome) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[260px] bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 no-print ${
+        className={`fixed inset-y-0 left-0 z-40 w-[260px] bg-slate-900 text-slate-200 border-r border-slate-800 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 no-print ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              МетрикаКод
-            </span>
+          <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <svg
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <rect x="2" y="2" width="20" height="20" rx="5" fill="#1D4ED8" />
+                <path
+                  d="M7 15V11M12 15V7M17 15V9"
+                  stroke="#FFFFFF"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap">
+                МетрикаКод
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Закрыть меню"
-              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900"
+              className="lg:hidden p-1.5 text-slate-400 hover:text-white"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          <div className="px-4 py-4 border-b border-slate-100">
-            <p className="text-xs font-medium text-slate-500">Тема 6 · Курсовой проект</p>
-            <p className="mt-1 text-xs font-medium text-slate-800 leading-snug">
+          <div className="px-5 py-4 border-b border-slate-800/80">
+            <p className="text-xs font-medium text-slate-400">Тема 6 · Курсовой проект</p>
+            <p className="mt-1 text-xs font-medium text-slate-200 leading-snug">
               Оценка качества ПС с помощью метрик и инспектирования кода
             </p>
-            <p className="mt-1.5 text-[11px] font-mono text-slate-500">
+            <p className="mt-1.5 text-[11px] font-mono text-slate-400">
               ПК 2.1 · ПК 2.4 · ПК 2.5
             </p>
           </div>
@@ -286,15 +376,15 @@ export default function App() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-md transition-colors text-left cursor-pointer ${
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors text-left cursor-pointer ${
                     isActive
-                      ? 'bg-blue-50 text-blue-800'
-                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                   }`}
                 >
                   <Icon
                     className={`w-4 h-4 shrink-0 ${
-                      isActive ? 'text-blue-700' : 'text-slate-400'
+                      isActive ? 'text-white' : 'text-slate-400'
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
@@ -304,8 +394,8 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-          <p className="font-medium text-slate-700 truncate">{meta.studentName}</p>
+        <div className="p-4 border-t border-slate-800 text-xs text-slate-400 space-y-1">
+          <p className="font-medium text-slate-200 truncate">{meta.studentName}</p>
           <p>Группа {meta.groupName} · {meta.year} г.</p>
         </div>
       </aside>
@@ -319,7 +409,7 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Открыть навигацию"
-              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-md hover:bg-slate-100"
+              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -337,7 +427,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('defense')}
-            className="px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Пакет к защите
           </button>
@@ -362,6 +452,10 @@ export default function App() {
               beforeFindingsCount={beforeFindings.length + manualFindings.length}
               afterFindingsCount={afterFindings.length}
               lastAnalyzedAt={lastAnalyzedAt}
+              isAnalyzing={isAnalyzing}
+              analysisStage={analysisStage}
+              analysisProgress={analysisProgress}
+              analysisCompletionMsg={analysisCompletionMsg}
             />
           )}
 
@@ -387,6 +481,11 @@ export default function App() {
               onRunAllTests={handleRunAllTests}
               onAddScenario={handleAddScenario}
               onDeleteScenario={handleDeleteScenario}
+              isRunningTests={isRunningTests}
+              testStage={testStage}
+              testProgress={testProgress}
+              testCompletionMsg={testCompletionMsg}
+              lastTestedAt={lastTestedAt}
             />
           )}
 
