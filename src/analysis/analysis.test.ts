@@ -5,6 +5,7 @@ import { inspectCode } from './inspectionEngine';
 import { CASE_STUDY_PRESETS } from './presets';
 import { runTestScenarios, estimateBranchCoverage } from './testRunner';
 import {
+  estimateGostPageCount,
   generateExplanatoryNoteMarkdown,
   generateMetricsReportMarkdown,
 } from './documentGenerators';
@@ -152,15 +153,29 @@ test('officeExporters generate valid OpenXML .docx and .pptx binary archives', a
     manualFindings: [],
     scenarios: preset.testScenarios,
     testResults,
-    coverageBefore: 30,
-    coverageAfter: 85,
+    coverageBefore: 49,
+    coverageAfter: 86,
+    beforeCode: preset.beforeCode,
+    afterCode: preset.afterCode,
   };
 
   const reportMd = generateMetricsReportMarkdown(ctx);
   const noteMd = generateExplanatoryNoteMarkdown(ctx);
+  const estPages = estimateGostPageCount(noteMd);
+
+  assert.ok(estPages >= 24, `Expected full coursework note >= 24 GOST pages, got ${estPages}`);
+  assert.ok(noteMd.includes('РАЗДЕЛ 1.') && noteMd.includes('РАЗДЕЛ 5.'), 'Note should include РАЗДЕЛ 1-5');
+  assert.ok(noteMd.includes('# Приложение А') && noteMd.includes('# Приложение В'), 'Note should include Приложение А-В');
+  assert.ok(noteMd.includes('Таблица 1.1 —') && noteMd.includes('Таблица 3.2 —'), 'Note should include GOST table captions');
+  assert.ok(noteMd.includes('<!-- TITLE_SIGNATURES -->'), 'Note should include title page signature block');
+  assert.ok(noteMd.includes('<!-- APPENDIX_COVER -->'), 'Note should include standalone ПРИЛОЖЕНИЯ cover');
+  assert.ok(noteMd.includes('calculateOrderSummary'), 'Note appendices should include actual module code');
+  assert.ok(!noteMd.includes('$M$'), 'Note should not contain raw LaTeX dollar delimiters');
 
   const reportDocx = await generateDocxUint8Array('Отчёт о метриках', reportMd);
-  const noteDocx = await generateDocxUint8Array('Пояснительная записка', noteMd);
+  const noteDocx = await generateDocxUint8Array('Пояснительная записка', noteMd, {
+    academicGost: true,
+  });
   const pptxBytes = await generatePptxUint8Array(ctx);
 
   // OOXML files (.docx and .pptx) are ZIP archives starting with PK (0x50, 0x4B)
@@ -168,9 +183,14 @@ test('officeExporters generate valid OpenXML .docx and .pptx binary archives', a
   assert.equal(reportDocx[0], 0x50);
   assert.equal(reportDocx[1], 0x4b);
 
-  assert.ok(noteDocx.length > 1000, 'Explanatory note DOCX should be non-empty');
+  assert.ok(noteDocx.length > 20000, `Explanatory note DOCX should be substantial, got ${noteDocx.length}`);
   assert.equal(noteDocx[0], 0x50);
   assert.equal(noteDocx[1], 0x4b);
+
+  // Verify the ZIP entries inside noteDocx do NOT include any word/header*.xml or word/footer*.xml
+  const zipText = Buffer.from(noteDocx).toString('latin1');
+  assert.ok(!zipText.includes('word/footer'), 'Academic DOCX must NOT contain footers');
+  assert.ok(!zipText.includes('word/header'), 'Academic DOCX must NOT contain headers');
 
   assert.ok(pptxBytes.length > 5000, 'Presentation PPTX should be non-empty');
   assert.equal(pptxBytes[0], 0x50);

@@ -3,43 +3,91 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
+  LeaderType,
   Packer,
+  PageBreak,
   Paragraph,
   ShadingType,
   Table,
   TableCell,
   TableRow,
+  TabStopType,
   TextRun,
   WidthType,
 } from 'docx';
 import PptxGenJS from 'pptxgenjs';
 import { DefenseContext, generatePresentationSlides } from './documentGenerators';
 
-function parseInlineRuns(text: string, baseSizeHalfPt = 24): TextRun[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean);
+export interface DocxExportOptions {
+  academicGost?: boolean;
+}
+
+interface InlineRunStyle {
+  font: string;
+  size: number;
+  color: string;
+  codeSize: number;
+}
+
+function parseInlineRuns(
+  text: string,
+  baseSizeHalfPt = 24,
+  options?: { pureBlack?: boolean; defaultBold?: boolean; defaultItalic?: boolean }
+): TextRun[] {
+  const pureBlack = options?.pureBlack ?? false;
+  const style: InlineRunStyle = {
+    font: 'Times New Roman',
+    size: baseSizeHalfPt,
+    color: pureBlack ? '000000' : '1E293B',
+    codeSize: pureBlack ? Math.max(20, baseSizeHalfPt - 4) : Math.max(18, baseSizeHalfPt - 4),
+  };
+
+  const tokens = text
+    .split(/(\*\*[^*]+\*\*|`[^`]+`|(?<![\wА-Яа-яЁё])_[^_\n]+_(?![\wА-Яа-яЁё])|\*[^*\n]+\*)/g)
+    .filter(Boolean);
+
   return tokens.map((part) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return new TextRun({
         text: part.slice(2, -2),
         bold: true,
-        font: 'Times New Roman',
-        size: baseSizeHalfPt,
-        color: '0F172A',
+        italics: options?.defaultItalic,
+        font: style.font,
+        size: style.size,
+        color: pureBlack ? '000000' : '0F172A',
+      });
+    }
+    if (
+      ((part.startsWith('_') && part.endsWith('_')) ||
+        (part.startsWith('*') && part.endsWith('*'))) &&
+      part.length > 2
+    ) {
+      return new TextRun({
+        text: part.slice(1, -1),
+        bold: options?.defaultBold,
+        italics: true,
+        font: style.font,
+        size: style.size,
+        color: style.color,
       });
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return new TextRun({
         text: part.slice(1, -1),
-        font: 'Consolas',
-        size: Math.max(18, baseSizeHalfPt - 2),
-        color: '1E293B',
+        bold: options?.defaultBold,
+        italics: options?.defaultItalic,
+        font: pureBlack ? 'Courier New' : 'Consolas',
+        size: style.codeSize,
+        color: style.color,
       });
     }
     return new TextRun({
       text: part,
-      font: 'Times New Roman',
-      size: baseSizeHalfPt,
-      color: '1E293B',
+      bold: options?.defaultBold,
+      italics: options?.defaultItalic,
+      font: style.font,
+      size: style.size,
+      color: style.color,
     });
   });
 }
@@ -59,11 +107,11 @@ function splitMarkdownTableRow(line: string): string[] {
     .map((c) => c.trim());
 }
 
-function buildDocxTable(headers: string[], rows: string[][]): Table {
+function buildDocxTable(headers: string[], rows: string[][], academicGost: boolean): Table {
   const borderSpec = {
     style: BorderStyle.SINGLE,
     size: 4,
-    color: 'CBD5E1',
+    color: academicGost ? '000000' : 'CBD5E1',
   };
 
   const tableBorders = {
@@ -77,24 +125,31 @@ function buildDocxTable(headers: string[], rows: string[][]): Table {
 
   const headerRow = new TableRow({
     tableHeader: true,
+    cantSplit: true,
     children: headers.map(
       (header) =>
         new TableCell({
-          shading: {
-            type: ShadingType.CLEAR,
-            color: 'auto',
-            fill: 'EFF6FF',
-          },
-          margins: { top: 100, bottom: 100, left: 120, right: 120 },
+          shading: academicGost
+            ? undefined
+            : {
+                type: ShadingType.CLEAR,
+                color: 'auto',
+                fill: 'EFF6FF',
+              },
+          margins: academicGost
+            ? { top: 70, bottom: 70, left: 100, right: 100 }
+            : { top: 100, bottom: 100, left: 120, right: 120 },
           children: [
             new Paragraph({
+              alignment: academicGost ? AlignmentType.CENTER : AlignmentType.LEFT,
+              spacing: academicGost ? { before: 0, after: 0, line: 240 } : undefined,
               children: [
                 new TextRun({
                   text: header.replace(/\*\*/g, ''),
                   bold: true,
                   font: 'Times New Roman',
-                  size: 20,
-                  color: '0F172A',
+                  size: academicGost ? 24 : 20, // 12pt header in GOST tables
+                  color: academicGost ? '000000' : '0F172A',
                 }),
               ],
             }),
@@ -106,13 +161,20 @@ function buildDocxTable(headers: string[], rows: string[][]): Table {
   const dataRows = rows.map(
     (row) =>
       new TableRow({
+        cantSplit: true,
         children: headers.map((_, idx) => {
           const cellText = row[idx] ?? '';
           return new TableCell({
-            margins: { top: 80, bottom: 80, left: 120, right: 120 },
+            margins: academicGost
+              ? { top: 60, bottom: 60, left: 100, right: 100 }
+              : { top: 80, bottom: 80, left: 120, right: 120 },
             children: [
               new Paragraph({
-                children: parseInlineRuns(cellText, 20),
+                alignment: AlignmentType.LEFT,
+                spacing: academicGost ? { before: 0, after: 0, line: 240 } : undefined,
+                children: parseInlineRuns(cellText, academicGost ? 22 : 20, {
+                  pureBlack: academicGost,
+                }),
               }),
             ],
           });
@@ -127,10 +189,116 @@ function buildDocxTable(headers: string[], rows: string[][]): Table {
   });
 }
 
+function buildTitleSignatureBlock(lines: string[]): Table {
+  const noBorder = {
+    style: BorderStyle.NONE,
+    size: 0,
+    color: 'FFFFFF',
+  };
+  const borderless = {
+    top: noBorder,
+    bottom: noBorder,
+    left: noBorder,
+    right: noBorder,
+    insideHorizontal: noBorder,
+    insideVertical: noBorder,
+  };
+
+  const rightParagraphs = lines.map((line) => {
+    const trimmed = line.trim();
+    const isSignatureHint = trimmed === '(подпись)';
+    return new Paragraph({
+      alignment: isSignatureHint ? AlignmentType.CENTER : AlignmentType.LEFT,
+      spacing: { before: 0, after: 40, line: 276 },
+      children: parseInlineRuns(trimmed, 28, { pureBlack: true }),
+    });
+  });
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: borderless,
+    rows: [
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            width: { size: 48, type: WidthType.PERCENTAGE },
+            borders: borderless,
+            children: [new Paragraph({ children: [] })],
+          }),
+          new TableCell({
+            width: { size: 52, type: WidthType.PERCENTAGE },
+            borders: borderless,
+            children: rightParagraphs,
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildTocParagraphs(lines: string[]): Paragraph[] {
+  const TOC_RIGHT_TAB_TWIPS = 9638; // 17 cm printable width (21cm - 2.5cm - 1.5cm)
+  const paragraphs: Paragraph[] = [];
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split('|');
+    if (parts.length < 3) continue;
+
+    const [kind, title, pageNum] = parts;
+    const indentLeft =
+      kind === 'TOC_SUB2' ? 850 : kind === 'TOC_SUB' ? 425 : 0;
+    const isBoldSection = kind === 'TOC_SECTION_BOLD';
+
+    paragraphs.push(
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        indent: indentLeft > 0 ? { left: indentLeft } : undefined,
+        spacing: { before: 0, after: 40, line: 340 },
+        tabStops: [
+          {
+            type: TabStopType.RIGHT,
+            position: TOC_RIGHT_TAB_TWIPS,
+            leader: LeaderType.DOT,
+          },
+        ],
+        children: [
+          new TextRun({
+            text: title.trim(),
+            bold: isBoldSection,
+            font: 'Times New Roman',
+            size: 28,
+            color: '000000',
+          }),
+          new TextRun({
+            text: `\t${pageNum.trim()}`,
+            bold: isBoldSection,
+            font: 'Times New Roman',
+            size: 28,
+            color: '000000',
+          }),
+        ],
+      })
+    );
+  }
+
+  return paragraphs;
+}
+
 export function buildDocxFromMarkdown(
   documentTitle: string,
-  markdown: string
+  markdown: string,
+  options?: DocxExportOptions
 ): Document {
+  const isAcademicGost =
+    options?.academicGost ??
+    (/пояснительная записка/i.test(documentTitle) || markdown.includes('<!-- PAGE_BREAK -->'));
+
+  const bodyFontSize = isAcademicGost ? 28 : 24; // 14pt for GOST, 12pt for standard reports
+  const bodyLineSpacing = isAcademicGost ? 360 : 300; // 1.5 line spacing for GOST
+
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const children: Array<Paragraph | Table> = [];
   let i = 0;
@@ -144,7 +312,101 @@ export function buildDocxFromMarkdown(
       continue;
     }
 
-    // Code block
+    // Explicit page break marker
+    if (trimmed === '<!-- PAGE_BREAK -->') {
+      children.push(
+        new Paragraph({
+          children: [new PageBreak()],
+        })
+      );
+      i += 1;
+      continue;
+    }
+
+    // Standalone centered "ПРИЛОЖЕНИЯ" separator page
+    if (trimmed === '<!-- APPENDIX_COVER -->') {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 4600, after: 0, line: 360 },
+          children: [
+            new TextRun({
+              text: 'ПРИЛОЖЕНИЯ',
+              bold: true,
+              font: 'Times New Roman',
+              size: 28,
+              color: '000000',
+            }),
+          ],
+        })
+      );
+      i += 1;
+      continue;
+    }
+
+    // Title page right-aligned signature/metadata block
+    if (trimmed === '<!-- TITLE_SIGNATURES -->') {
+      i += 1;
+      const sigLines: string[] = [];
+      while (i < lines.length && lines[i].trim() !== '<!-- /TITLE_SIGNATURES -->') {
+        if (lines[i].trim() !== '') {
+          sigLines.push(lines[i].trim());
+        }
+        i += 1;
+      }
+      i += 1;
+      children.push(new Paragraph({ spacing: { before: 240, after: 120 }, children: [] }));
+      children.push(buildTitleSignatureBlock(sigLines));
+      continue;
+    }
+
+    // TOC block with right-aligned dotted leaders
+    if (trimmed === '<!-- TOC_LIST -->') {
+      i += 1;
+      const tocLines: string[] = [];
+      while (i < lines.length && lines[i].trim() !== '<!-- /TOC_LIST -->') {
+        if (lines[i].trim() !== '') {
+          tocLines.push(lines[i].trim());
+        }
+        i += 1;
+      }
+      i += 1;
+      children.push(...buildTocParagraphs(tocLines));
+      continue;
+    }
+
+    // Centered single-line block marker (for GOST title page & formulas)
+    if (trimmed === '<!-- CENTER -->') {
+      i += 1;
+      if (i < lines.length && lines[i].trim() !== '') {
+        const centeredLine = lines[i].trim();
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: isAcademicGost
+              ? { before: 40, after: 80, line: 300 }
+              : { before: 80, after: 140, line: bodyLineSpacing },
+            children: parseInlineRuns(centeredLine, bodyFontSize, { pureBlack: isAcademicGost }),
+          })
+        );
+        i += 1;
+      }
+      continue;
+    }
+
+    // Vertical spacer marker for title page layout
+    if (trimmed === '<!-- SPACER -->') {
+      children.push(
+        new Paragraph({
+          spacing: { before: 420, after: 420, line: 240 },
+          children: [],
+        })
+      );
+      i += 1;
+      continue;
+    }
+
+    // Code block (clean white background in GOST mode matching ОТЧЁТ ПП)
     if (trimmed.startsWith('```')) {
       i += 1;
       const codeLines: string[] = [];
@@ -153,45 +415,53 @@ export function buildDocxFromMarkdown(
         i += 1;
       }
       i += 1;
-      for (const cLine of codeLines) {
+      codeLines.forEach((cLine, cIdx) => {
+        const isFirst = cIdx === 0;
+        const isLast = cIdx === codeLines.length - 1;
         children.push(
           new Paragraph({
-            spacing: { before: 20, after: 20 },
-            shading: {
-              type: ShadingType.CLEAR,
-              color: 'auto',
-              fill: 'F1F5F9',
-            },
+            spacing: isAcademicGost
+              ? { before: isFirst ? 80 : 0, after: isLast ? 100 : 0, line: 240 }
+              : { before: 15, after: 15, line: 240 },
+            shading: isAcademicGost
+              ? undefined
+              : {
+                  type: ShadingType.CLEAR,
+                  color: 'auto',
+                  fill: 'F1F5F9',
+                },
             children: [
               new TextRun({
                 text: cLine || ' ',
-                font: 'Consolas',
-                size: 18,
-                color: '0F172A',
+                font: isAcademicGost ? 'Courier New' : 'Consolas',
+                size: isAcademicGost ? 19 : 18,
+                color: isAcademicGost ? '000000' : '0F172A',
               }),
             ],
           })
         );
-      }
+      });
       continue;
     }
 
-    // Horizontal rule -> subtle spacer
+    // Horizontal rule -> omit gray line in academic GOST mode
     if (/^---+$/.test(trimmed)) {
-      children.push(
-        new Paragraph({
-          spacing: { before: 120, after: 120 },
-          border: {
-            bottom: {
-              style: BorderStyle.SINGLE,
-              size: 6,
-              color: 'CBD5E1',
-              space: 4,
+      if (!isAcademicGost) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 120, after: 120 },
+            border: {
+              bottom: {
+                style: BorderStyle.SINGLE,
+                size: 6,
+                color: 'CBD5E1',
+                space: 4,
+              },
             },
-          },
-          children: [],
-        })
-      );
+            children: [],
+          })
+        );
+      }
       i += 1;
       continue;
     }
@@ -201,14 +471,18 @@ export function buildDocxFromMarkdown(
       children.push(
         new Paragraph({
           heading: HeadingLevel.HEADING_1,
-          spacing: { before: 240, after: 160 },
+          alignment: isAcademicGost ? AlignmentType.CENTER : AlignmentType.LEFT,
+          keepNext: true,
+          spacing: isAcademicGost
+            ? { before: 0, after: 200, line: 360 }
+            : { before: 240, after: 180 },
           children: [
             new TextRun({
               text: trimmed.slice(2).replace(/\*\*/g, ''),
               bold: true,
               font: 'Times New Roman',
-              size: 32,
-              color: '0F172A',
+              size: isAcademicGost ? 28 : 32,
+              color: isAcademicGost ? '000000' : '0F172A',
             }),
           ],
         })
@@ -218,17 +492,30 @@ export function buildDocxFromMarkdown(
     }
 
     if (trimmed.startsWith('## ')) {
+      const h2Text = trimmed.slice(3).replace(/\*\*/g, '');
+      const isSectionHeading = isAcademicGost && /^РАЗДЕЛ\s+\d+/i.test(h2Text);
+      const isStandaloneGostTitle =
+        isAcademicGost &&
+        (/^(СОДЕРЖАНИЕ|ВВЕДЕНИЕ|ЗАКЛЮЧЕНИЕ|СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ|ПРИЛОЖЕНИЕ)/i.test(
+          h2Text
+        ) ||
+          isSectionHeading);
+
       children.push(
         new Paragraph({
           heading: HeadingLevel.HEADING_2,
-          spacing: { before: 240, after: 120 },
+          alignment: isStandaloneGostTitle ? AlignmentType.CENTER : AlignmentType.LEFT,
+          keepNext: true,
+          spacing: isAcademicGost
+            ? { before: isStandaloneGostTitle ? 0 : 180, after: 160, line: 360 }
+            : { before: 260, after: 140 },
           children: [
             new TextRun({
-              text: trimmed.slice(3).replace(/\*\*/g, ''),
+              text: h2Text,
               bold: true,
               font: 'Times New Roman',
-              size: 28,
-              color: '1E3A8A',
+              size: isAcademicGost ? 28 : 28,
+              color: isAcademicGost ? '000000' : '1E3A8A',
             }),
           ],
         })
@@ -241,16 +528,60 @@ export function buildDocxFromMarkdown(
       children.push(
         new Paragraph({
           heading: HeadingLevel.HEADING_3,
-          spacing: { before: 180, after: 80 },
+          alignment: AlignmentType.LEFT,
+          indent: isAcademicGost ? { firstLine: 709 } : undefined,
+          keepNext: true,
+          spacing: isAcademicGost
+            ? { before: 160, after: 100, line: 360 }
+            : { before: 200, after: 100 },
           children: [
             new TextRun({
               text: trimmed.slice(4).replace(/\*\*/g, ''),
               bold: true,
               font: 'Times New Roman',
-              size: 25,
-              color: '0F172A',
+              size: isAcademicGost ? 28 : 25,
+              color: isAcademicGost ? '000000' : '0F172A',
             }),
           ],
+        })
+      );
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('#### ')) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_4,
+          alignment: isAcademicGost ? AlignmentType.CENTER : AlignmentType.LEFT,
+          keepNext: true,
+          spacing: isAcademicGost
+            ? { before: 140, after: 100, line: 360 }
+            : { before: 160, after: 80 },
+          children: [
+            new TextRun({
+              text: trimmed.slice(5).replace(/\*\*/g, ''),
+              bold: true,
+              italics: isAcademicGost,
+              font: 'Times New Roman',
+              size: isAcademicGost ? 28 : 24,
+              color: isAcademicGost ? '000000' : '1E293B',
+            }),
+          ],
+        })
+      );
+      i += 1;
+      continue;
+    }
+
+    // Table caption ("Таблица X.X — ...")
+    if (isAcademicGost && /^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(trimmed)) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.LEFT,
+          keepNext: true,
+          spacing: { before: 120, after: 60, line: 360 },
+          children: parseInlineRuns(trimmed, bodyFontSize, { pureBlack: true }),
         })
       );
       i += 1;
@@ -266,20 +597,45 @@ export function buildDocxFromMarkdown(
         rows.push(splitMarkdownTableRow(lines[i]));
         i += 1;
       }
-      children.push(buildDocxTable(headers, rows));
-      children.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
+      children.push(buildDocxTable(headers, rows, isAcademicGost));
+      children.push(
+        new Paragraph({
+          spacing: isAcademicGost ? { before: 0, after: 100, line: 240 } : { after: 120 },
+          children: [],
+        })
+      );
       continue;
     }
 
-    // Bullet item
+    // Bullet item: ГОСТ em-dash paragraph with 1.25 cm indent (matches ОТЧЁТ ПП p. 8, 17)
     if (trimmed.startsWith('- ')) {
-      children.push(
-        new Paragraph({
-          bullet: { level: 0 },
-          spacing: { before: 40, after: 60 },
-          children: parseInlineRuns(trimmed.slice(2), 24),
-        })
-      );
+      if (isAcademicGost) {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.JUSTIFIED,
+            indent: { firstLine: 709 },
+            spacing: { before: 0, after: 0, line: bodyLineSpacing },
+            children: [
+              new TextRun({
+                text: '— ',
+                font: 'Times New Roman',
+                size: bodyFontSize,
+                color: '000000',
+              }),
+              ...parseInlineRuns(trimmed.slice(2), bodyFontSize, { pureBlack: true }),
+            ],
+          })
+        );
+      } else {
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            alignment: AlignmentType.LEFT,
+            spacing: { before: 40, after: 60, line: bodyLineSpacing },
+            children: parseInlineRuns(trimmed.slice(2), bodyFontSize),
+          })
+        );
+      }
       i += 1;
       continue;
     }
@@ -288,9 +644,12 @@ export function buildDocxFromMarkdown(
     if (/^\d+\.\s/.test(trimmed)) {
       children.push(
         new Paragraph({
-          spacing: { before: 40, after: 60 },
-          indent: { left: 360 },
-          children: parseInlineRuns(trimmed, 24),
+          alignment: isAcademicGost ? AlignmentType.JUSTIFIED : AlignmentType.LEFT,
+          indent: isAcademicGost ? { firstLine: 709 } : { left: 360 },
+          spacing: isAcademicGost
+            ? { before: 0, after: 0, line: bodyLineSpacing }
+            : { before: 40, after: 60, line: bodyLineSpacing },
+          children: parseInlineRuns(trimmed, bodyFontSize, { pureBlack: isAcademicGost }),
         })
       );
       i += 1;
@@ -307,28 +666,48 @@ export function buildDocxFromMarkdown(
       !/^\d+\.\s/.test(lines[i].trim()) &&
       !lines[i].trim().startsWith('```') &&
       !lines[i].trim().startsWith('|') &&
-      !/^---+$/.test(lines[i].trim())
+      !/^---+$/.test(lines[i].trim()) &&
+      !(isAcademicGost && /^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(lines[i].trim())) &&
+      lines[i].trim() !== '<!-- PAGE_BREAK -->' &&
+      lines[i].trim() !== '<!-- CENTER -->' &&
+      lines[i].trim() !== '<!-- SPACER -->' &&
+      lines[i].trim() !== '<!-- APPENDIX_COVER -->' &&
+      lines[i].trim() !== '<!-- TITLE_SIGNATURES -->' &&
+      lines[i].trim() !== '<!-- TOC_LIST -->'
     ) {
       paraLines.push(lines[i]);
       i += 1;
     }
 
     const runs: TextRun[] = [];
+    let hasExplicitBreak = false;
     paraLines.forEach((pLine, idx) => {
-      runs.push(...parseInlineRuns(pLine.trim(), 24));
+      runs.push(...parseInlineRuns(pLine.trim(), bodyFontSize, { pureBlack: isAcademicGost }));
       if (idx < paraLines.length - 1) {
         if (pLine.endsWith('  ')) {
+          hasExplicitBreak = true;
           runs.push(new TextRun({ break: 1 }));
         } else {
-          runs.push(new TextRun({ text: ' ', font: 'Times New Roman', size: 24 }));
+          runs.push(
+            new TextRun({
+              text: ' ',
+              font: 'Times New Roman',
+              size: bodyFontSize,
+              color: isAcademicGost ? '000000' : '1E293B',
+            })
+          );
         }
       }
     });
 
     children.push(
       new Paragraph({
-        alignment: AlignmentType.LEFT,
-        spacing: { before: 60, after: 100, line: 300 },
+        alignment:
+          isAcademicGost && !hasExplicitBreak ? AlignmentType.JUSTIFIED : AlignmentType.LEFT,
+        indent: isAcademicGost && !hasExplicitBreak ? { firstLine: 709 } : undefined,
+        spacing: isAcademicGost
+          ? { before: 0, after: 0, line: bodyLineSpacing }
+          : { before: 40, after: 100, line: bodyLineSpacing },
         children: runs,
       })
     );
@@ -343,12 +722,13 @@ export function buildDocxFromMarkdown(
           page: {
             margin: {
               top: 1134, // 2 cm
-              bottom: 1134,
-              left: 1417, // 2.5 cm (ГОСТ)
-              right: 850, // 1.5 cm (ГОСТ)
+              bottom: 1134, // 2 cm
+              left: 1417, // 2.5 cm
+              right: 850, // 1.5 cm
             },
           },
         },
+        // No headers, no footers, no page frames per user requirement
         children,
       },
     ],
@@ -357,17 +737,19 @@ export function buildDocxFromMarkdown(
 
 export async function generateDocxBlob(
   documentTitle: string,
-  markdown: string
+  markdown: string,
+  options?: DocxExportOptions
 ): Promise<Blob> {
-  const doc = buildDocxFromMarkdown(documentTitle, markdown);
+  const doc = buildDocxFromMarkdown(documentTitle, markdown, options);
   return Packer.toBlob(doc);
 }
 
 export async function generateDocxUint8Array(
   documentTitle: string,
-  markdown: string
+  markdown: string,
+  options?: DocxExportOptions
 ): Promise<Uint8Array> {
-  const doc = buildDocxFromMarkdown(documentTitle, markdown);
+  const doc = buildDocxFromMarkdown(documentTitle, markdown, options);
   const buffer = await Packer.toBuffer(doc);
   return new Uint8Array(buffer);
 }

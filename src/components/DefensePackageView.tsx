@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   DefenseContext,
+  estimateGostPageCount,
   generateExplanatoryNoteMarkdown,
   generateGitGuideMarkdown,
   generateInspectionProtocolMarkdown,
@@ -32,6 +33,21 @@ interface DefensePackageViewProps {
 
 type DocTab = 'report' | 'protocol' | 'note' | 'slides' | 'git';
 
+function stripLayoutMarkers(md: string): string {
+  return md
+    .replace(/<!--\s*TOC_LIST\s*-->\n*/g, '')
+    .replace(/<!--\s*\/TOC_LIST\s*-->\n*/g, '')
+    .replace(/^(TOC_MAIN|TOC_SECTION|TOC_SECTION_BOLD|TOC_SUB|TOC_SUB2)\|([^|]+)\|(.+)$/gm, (_m, _k, title, page) => {
+      return `- ${title} — стр. ${page}`;
+    })
+    .replace(/<!--\s*TITLE_SIGNATURES\s*-->\n*/g, '\n')
+    .replace(/<!--\s*\/TITLE_SIGNATURES\s*-->\n*/g, '\n')
+    .replace(/<!--\s*APPENDIX_COVER\s*-->\n*/g, '## ПРИЛОЖЕНИЯ\n\n')
+    .replace(/<!--\s*SPACER\s*-->\n*/g, '\n')
+    .replace(/<!--\s*PAGE_BREAK\s*-->\n*/g, '\n---\n\n')
+    .replace(/<!--\s*CENTER\s*-->\n*/g, '');
+}
+
 export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
   context,
   onUpdateMeta,
@@ -49,6 +65,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
   const reportMd = useMemo(() => generateMetricsReportMarkdown(context), [context]);
   const protocolMd = useMemo(() => generateInspectionProtocolMarkdown(context), [context]);
   const noteMd = useMemo(() => generateExplanatoryNoteMarkdown(context), [context]);
+  const estimatedNotePages = useMemo(() => estimateGostPageCount(noteMd), [noteMd]);
   const gitMd = useMemo(() => generateGitGuideMarkdown(context.meta), [context.meta]);
   const slides = useMemo(() => generatePresentationSlides(context), [context]);
 
@@ -84,13 +101,14 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
       : 'prezentaciya-slaydy.md';
 
   const handleCopy = async () => {
+    const plainMd = stripLayoutMarkers(activeMarkdown);
     try {
-      await navigator.clipboard.writeText(activeMarkdown);
+      await navigator.clipboard.writeText(plainMd);
       setCopiedKey(activeDoc);
       setTimeout(() => setCopiedKey(null), 2000);
     } catch {
       const el = document.createElement('textarea');
-      el.value = activeMarkdown;
+      el.value = plainMd;
       document.body.appendChild(el);
       el.select();
       document.execCommand('copy');
@@ -101,7 +119,8 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
   };
 
   const handleDownload = () => {
-    const blob = new Blob([activeMarkdown], { type: 'text/markdown;charset=utf-8' });
+    const plainMd = stripLayoutMarkers(activeMarkdown);
+    const blob = new Blob([plainMd], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -121,6 +140,25 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadFullNoteDocx = async () => {
+    setIsExportingOffice(true);
+    setExportStatusMsg(null);
+    try {
+      const blob = await generateDocxBlob('Пояснительная записка', noteMd, {
+        academicGost: true,
+      });
+      const filename = 'poyasnitelnaya-zapiska.docx';
+      triggerBlobDownload(blob, filename);
+      setExportStatusMsg(
+        `Полный отчёт «${filename}» (~${estimatedNotePages} стр., ГОСТ А4, Times New Roman 14 пт, интервал 1.5, без рамок и колонтитулов) успешно сформирован и загружен.`
+      );
+    } catch {
+      setExportStatusMsg('Не удалось сформировать файл. Попробуйте повторить выгрузку.');
+    } finally {
+      setIsExportingOffice(false);
+    }
   };
 
   const handleDownloadOffice = async () => {
@@ -150,9 +188,15 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
             ? 'poyasnitelnaya-zapiska.docx'
             : 'git-structure-guide.docx';
 
-        const blob = await generateDocxBlob(docTitle, activeMarkdown);
+        const blob = await generateDocxBlob(docTitle, activeMarkdown, {
+          academicGost: activeDoc === 'note',
+        });
         triggerBlobDownload(blob, docxFilename);
-        setExportStatusMsg(`Документ Word «${docxFilename}» успешно сформирован и загружен.`);
+        setExportStatusMsg(
+          activeDoc === 'note'
+            ? `Документ Word «${docxFilename}» (~${estimatedNotePages} стр., ГОСТ А4, Times New Roman 14 пт, без рамок и колонтитулов) успешно сформирован и загружен.`
+            : `Документ Word «${docxFilename}» успешно сформирован и загружен.`
+        );
       }
     } catch {
       setExportStatusMsg('Не удалось сформировать файл. Попробуйте повторить выгрузку.');
@@ -176,6 +220,36 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Highlight Bar for the Full ~30-page GOST Coursework Report */}
+      <section className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 no-print">
+        <div>
+          <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+            Полный курсовой отчёт — Пояснительная записка (~{estimatedNotePages} стр. по ГОСТ А4)
+          </h2>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            Титульный лист, содержание, введение, 5 разделов с таблицами и листингами, заключение, список источников и приложения А–В (Times New Roman 14 пт, интервал 1.5, отступ 1.25 см, без рамок и колонтитулов).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveDoc('note')}
+            className="px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Открыть в просмотре
+          </button>
+          <button
+            type="button"
+            disabled={isExportingOffice}
+            onClick={handleDownloadFullNoteDocx}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-70"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Скачать полный отчёт .docx (~{estimatedNotePages} стр.)
+          </button>
+        </div>
+      </section>
+
       {/* Editable Defense Metadata Form */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 no-print">
         <div className="mb-4">
@@ -276,7 +350,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               [
                 { id: 'report', label: 'Отчёт о метриках' },
                 { id: 'protocol', label: 'Протокол инспекции' },
-                { id: 'note', label: 'Пояснительная записка' },
+                { id: 'note', label: `Пояснительная записка (~${estimatedNotePages} стр.)` },
                 { id: 'slides', label: 'Презентация' },
                 { id: 'git', label: 'Git' },
               ] as const
@@ -296,7 +370,7 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
             {activeDoc !== 'slides' && (
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg mr-1">
                 <button

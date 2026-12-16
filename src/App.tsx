@@ -648,6 +648,8 @@ export default function App() {
                 testResults,
                 coverageBefore,
                 coverageAfter,
+                beforeCode: analyzedBeforeCode,
+                afterCode: analyzedAfterCode,
               }}
               onUpdateMeta={setMeta}
               onExportPdf={() => handleExportPdf()}
