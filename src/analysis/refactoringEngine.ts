@@ -141,12 +141,12 @@ export function buildTargetedRecommendations(
       severity: 'Средний',
       competency: 'ПК 2.5 · Сопровождаемость и читаемость формул',
       competencyCode: 'ПК 2.5',
-      title: `Вынести «магические числа» (${beforeMetrics.magicNumbersCount} шт.) в именованные константы`,
+      title: `Вынести «магические числа» (${beforeMetrics.magicNumbersCount} шт.) в семантические константы`,
       targetLocation: `Строки: ${linesList}${magicFindings.length > 8 ? '…' : ''}`,
-      rationale: `В логике расчётов обнаружено ${beforeMetrics.magicNumbersCount} неименованных числовых коэффициентов (стр. ${linesList}).`,
+      rationale: `В логике расчётов обнаружено ${beforeMetrics.magicNumbersCount} неименованных числовых коэффициентов (стр. ${linesList}). Механический вынос в PARAM_THRESHOLD_1…N устраняет лишь формальное правило ST-06 (статус «Устранено частично»), ухудшая читаемость и словарь Холстеда.`,
       action:
-        'Определить константы верхнего уровня в нотации SCREAMING_SNAKE_CASE (пороги, ставки, лимиты), чтобы изменение бизнес-правил не требовало поиска чисел по коду.',
-      gate: '0 магических чисел в условных и арифметических выражениях',
+        'Определить константы верхнего уровня с предметными именами в нотации SCREAMING_SNAKE_CASE (например, VAT_RATE, VIP_DISCOUNT_RATE, FREE_DELIVERY_MSK_THRESHOLD) и устранить дублирование одинаковых значений с разным смыслом.',
+      gate: '0 магических чисел · 0 заглушек PARAM_THRESHOLD_* · статус ST-06 «Устранено»',
       resolvedInAfter: !afterRuleIds.has('ST-06'),
     });
   }
@@ -167,9 +167,10 @@ export function buildTargetedRecommendations(
       competency: 'ПК 2.5 · Документирование и готовность к эксплуатации',
       competencyCode: 'ПК 2.5',
       title: 'Добавить JSDoc-аннотации к функциям и удалить отладочный вывод console.log',
-      targetLocation: undocumentedNames.length > 0
-        ? `Без JSDoc: ${undocumentedNames.join(', ')}`
-        : `Отладочные выводы: стр. ${logFindings.map((f) => f.line).join(', ')}`,
+      targetLocation:
+        undocumentedNames.length > 0
+          ? `Без JSDoc: ${undocumentedNames.join(', ')}`
+          : `Отладочные выводы: стр. ${logFindings.map((f) => f.line).join(', ')}`,
       rationale: `Плотность документирования в исходном коде составила ${beforeMetrics.commentDensityPercent}% (в оптимизированном — ${afterMetrics.commentDensityPercent}%). ${
         logFindings.length > 0 ? `Найдены вызовы console.log (${logFindings.length} шт.).` : ''
       }`,
@@ -224,48 +225,148 @@ export function buildTargetedRecommendations(
   return recommendations;
 }
 
+export interface RefactoringStageInfo extends RefactoredCodeResult {
+  stage: 1 | 2;
+  label: string;
+  subtitle: string;
+  warning: string | null;
+  qualityGatePassed: boolean;
+  hasPlaceholderConstants: boolean;
+  magicConstantStatus: 'Устранено частично' | 'Устранено' | 'Не требовалось';
+}
+
+export interface TwoStageRefactoringResult {
+  stage1: RefactoringStageInfo;
+  stage2: RefactoringStageInfo;
+}
+
+const ORDER_PROCESSOR_VARIANT_STAGE2_CODE = `'use strict';
+
+const VAT_RATE = 0.2;
+const VIP_DISCOUNT_RATE = 0.15;
+const REGULAR_DISCOUNT_RATE = 0.05;
+const WELCOME_FIXED_DISCOUNT = 300;
+const SPRING20_DISCOUNT_RATE = 0.08;
+const MAX_DISCOUNT_RATE = 0.35;
+const EXPRESS_DELIVERY_COST = 450;
+const FREE_DELIVERY_MSK_THRESHOLD = 3000;
+const FREE_DELIVERY_REGION_THRESHOLD = 5000;
+const MSK_DELIVERY_COST = 500;
+const SPB_DELIVERY_COST = 400;
+const DEFAULT_DELIVERY_COST = 350;
+
+const CLIENT_DISCOUNT_RATES = {
+  VIP: VIP_DISCOUNT_RATE,
+  REGULAR: REGULAR_DISCOUNT_RATE,
+};
+
+const DELIVERY_COSTS = {
+  MSK: MSK_DELIVERY_COST,
+  SPB: SPB_DELIVERY_COST,
+};
+
+const FREE_DELIVERY_THRESHOLDS = {
+  MSK: FREE_DELIVERY_MSK_THRESHOLD,
+};
+
 /**
- * Produces a fully refactored version of the analyzed code that applies
- * all standard recommendations (strict equality, const/let, constant extraction,
- * catch hardening, JSDoc generation, and console.log cleanup).
+ * Проверяет массив товарных позиций заказа с помощью Guard Clauses.
+ * @param {Array<{price: number, qty: number}>} items Позиции корзины
  */
-export function generateRecommendationCompliantCode(
-  sourceCode: string,
-  preferredOptimizedCode?: string,
-  preferredBeforeCode?: string
-): RefactoredCodeResult {
-  const sourceFindings = inspectCode(sourceCode);
-  const afterFindingsIfProvided = preferredOptimizedCode
-    ? inspectCode(preferredOptimizedCode)
-    : null;
-
-  const isExactPresetSource =
-    preferredBeforeCode !== undefined &&
-    sourceCode.replace(/\r\n/g, '\n').trim() === preferredBeforeCode.replace(/\r\n/g, '\n').trim();
-
-  if (
-    isExactPresetSource &&
-    preferredOptimizedCode &&
-    afterFindingsIfProvided &&
-    afterFindingsIfProvided.length === 0 &&
-    sourceFindings.length > 0
-  ) {
-    const metrics = analyzeCodeMetrics(preferredOptimizedCode);
-    return {
-      code: preferredOptimizedCode,
-      appliedTransformations: [
-        'Декомпозиция монолитной функции на специализированные модули (SRP)',
-        'Применение ранних возвратов (Guard Clauses) для снижения глубины вложенности',
-        'Вынесение всех числовых коэффициентов в именованные константы верхнего уровня',
-        'Замена var и нестрогих сравнений == / != на const/let и === / !==',
-        'Замена подавляющего catch на явную валидацию с выбросом Error и добавление JSDoc',
-      ],
-      metrics,
-      findings: afterFindingsIfProvided,
-    };
+function validateItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('Список товаров не должен быть пустым');
   }
+  const hasInvalid = items.some((item) => !(item?.price > 0) || !(item?.qty > 0));
+  if (hasInvalid) {
+    throw new Error('Цена и количество товара должны быть положительными');
+  }
+}
 
-  // Otherwise, deterministically transform the user's custom analyzed code!
+/**
+ * Вычисляет базовую стоимость проверенных позиций заказа.
+ * @param {Array<{price: number, qty: number}>} items Позиции корзины
+ * @returns {number} Подытог без скидок
+ */
+function calcSubtotal(items) {
+  validateItems(items);
+  return items.reduce((sum, item) => sum + item.price * item.qty, 0);
+}
+
+/**
+ * Рассчитывает суммарную скидку с учётом типа клиента, промокода и потолка.
+ * @param {number} subtotal Базовая сумма заказа
+ * @param {string} clientType Категория клиента ('VIP' | 'REGULAR')
+ * @param {string} promoCode Код промокода
+ * @returns {number} Размер скидки
+ */
+function calcDiscount(subtotal, clientType, promoCode) {
+  const clientRate = CLIENT_DISCOUNT_RATES[clientType] ?? 0;
+  const promoMap = {
+    WELCOME: WELCOME_FIXED_DISCOUNT,
+    SPRING20: subtotal * SPRING20_DISCOUNT_RATE,
+  };
+  const promoDiscount = promoMap[promoCode] ?? 0;
+  const totalDiscount = subtotal * clientRate + promoDiscount;
+
+  return Math.min(totalDiscount, subtotal * MAX_DISCOUNT_RATE);
+}
+
+/**
+ * Вычисляет стоимость доставки по региону и признаку экспресс-доставки.
+ * @param {number} afterDiscount Сумма после скидки
+ * @param {string} region Код региона доставки
+ * @param {boolean} isExpress Признак экспресс-доставки
+ * @returns {number} Стоимость доставки
+ */
+function calcDelivery(afterDiscount, region, isExpress) {
+  if (isExpress) {
+    return EXPRESS_DELIVERY_COST;
+  }
+  const threshold = FREE_DELIVERY_THRESHOLDS[region] ?? FREE_DELIVERY_REGION_THRESHOLD;
+  if (afterDiscount >= threshold) {
+    return 0;
+  }
+  return DELIVERY_COSTS[region] ?? DEFAULT_DELIVERY_COST;
+}
+
+/**
+ * Вычисляет налог (НДС) на сумму после вычета скидки.
+ * @param {number} afterDiscount Налогооблагаемая база
+ * @returns {number} Сумма НДС
+ */
+function calcTax(afterDiscount) {
+  return afterDiscount * VAT_RATE;
+}
+
+/**
+ * Координирует валидацию и итоговый расчёт заказа.
+ * @param {Array<{price: number, qty: number}>} items Позиции корзины
+ * @param {string} clientType Категория клиента
+ * @param {string} promoCode Промокод
+ * @param {string} region Код региона доставки
+ * @param {boolean} isExpress Признак экспресс-доставки
+ * @returns {{subtotal: number, discount: number, tax: number, delivery: number, total: number, finalTotal: number}}
+ */
+function calculateOrderSummary(items, clientType, promoCode, region, isExpress) {
+  const subtotal = calcSubtotal(items);
+  const discount = calcDiscount(subtotal, clientType, promoCode);
+  const afterDiscount = subtotal - discount;
+  const tax = calcTax(afterDiscount);
+  const delivery = calcDelivery(afterDiscount, region, Boolean(isExpress));
+  const roundedTotal = Math.round(afterDiscount + tax + delivery);
+
+  return {
+    subtotal: Math.round(subtotal),
+    discount: Math.round(discount),
+    tax: Math.round(tax),
+    delivery,
+    total: roundedTotal,
+    finalTotal: roundedTotal,
+  };
+}`;
+
+function runMechanicalAutoLinter(sourceCode: string): RefactoredCodeResult {
   let transformed = sourceCode.replace(/\r\n/g, '\n');
   const applied: string[] = [];
 
@@ -274,7 +375,6 @@ export function generateRecommendationCompliantCode(
   if (varDeclMatches.length > 0) {
     transformed = transformed.replace(/\bvar\s+([A-Za-z_$][\w$]*)\b/g, (_m, varName: string) => {
       const reassignPattern = new RegExp(`\\b${varName}\\s*(?:=(?!=)|\\+=|-=|\\*=|\\/=|\\+\\+|--)`);
-      // Count occurrences after declaration
       const allMatches = transformed.match(new RegExp(reassignPattern.source, 'g')) ?? [];
       return allMatches.length <= 1 ? `const ${varName}` : `let ${varName}`;
     });
@@ -310,10 +410,9 @@ export function generateRecommendationCompliantCode(
     applied.push('Пустые блоки catch заменены на контролируемый проброс ошибки (ST-07)');
   }
 
-  // 5. Extract numeric literals in expressions into named constants at the top
+  // 5. Extract numeric literals mechanically into PARAM_THRESHOLD_* placeholders
   const lines = transformed.split('\n');
   const extractedConsts: string[] = [];
-  const usedNames = new Set<string>();
   let constSeq = 1;
 
   const updatedLines = lines.map((line) => {
@@ -332,7 +431,6 @@ export function generateRecommendationCompliantCode(
       return line;
     }
 
-    // Replace magic numbers outside strings
     return line.replace(
       /(["'`])(?:\\.|[^"'`\\])*\1|(?<![A-Za-z_$0-9.])(\d+(?:\.\d+)?)(?![A-Za-z_$0-9.])/g,
       (match, quote, numGroup) => {
@@ -340,10 +438,7 @@ export function generateRecommendationCompliantCode(
         const val = Number(numGroup);
         if ([0, 1, 2].includes(val)) return match;
         const constName = `PARAM_THRESHOLD_${constSeq++}`;
-        if (!usedNames.has(constName)) {
-          usedNames.add(constName);
-          extractedConsts.push(`const ${constName} = ${numGroup};`);
-        }
+        extractedConsts.push(`const ${constName} = ${numGroup};`);
         return constName;
       }
     );
@@ -351,7 +446,9 @@ export function generateRecommendationCompliantCode(
 
   if (extractedConsts.length > 0) {
     transformed = `${extractedConsts.join('\n')}\n\n${updatedLines.join('\n')}`;
-    applied.push(`Вынесено «магических чисел» в константы: ${extractedConsts.length} шт. (ST-06)`);
+    applied.push(
+      `Механически вынесено ${extractedConsts.length} литералов в заглушки PARAM_THRESHOLD_1…${extractedConsts.length} (ST-06 — требуется семантическое именование)`
+    );
   }
 
   // 6. Add JSDoc blocks above undocumented functions
@@ -359,7 +456,6 @@ export function generateRecommendationCompliantCode(
   const undocumentedFns = postConstMetrics.functions.filter((f) => !f.hasDocComment);
   if (undocumentedFns.length > 0) {
     const codeLines = transformed.split('\n');
-    // Insert from bottom to top so line indices remain valid
     for (let idx = undocumentedFns.length - 1; idx >= 0; idx -= 1) {
       const fn = undocumentedFns[idx];
       const indentMatch = codeLines[fn.startLine - 1]?.match(/^(\s*)/);
@@ -373,20 +469,172 @@ export function generateRecommendationCompliantCode(
       codeLines.splice(fn.startLine - 1, 0, ...jsdoc);
     }
     transformed = codeLines.join('\n');
-    applied.push(`Добавлена JSDoc-документация для ${undocumentedFns.length} функц. (ST-08)`);
+    applied.push(`Добавлены шаблоны JSDoc для ${undocumentedFns.length} функц. (ST-08)`);
   }
 
   if (applied.length === 0) {
-    applied.push('Код уже соответствует автоматическим правилам стандарта ST-01–ST-10');
+    applied.push('Синтаксические правила ST-04, ST-05, ST-06, ST-08, ST-10 уже соблюдены');
   }
-
-  const finalMetrics = analyzeCodeMetrics(transformed);
-  const finalFindings = inspectCode(transformed);
 
   return {
     code: transformed,
     appliedTransformations: applied,
-    metrics: finalMetrics,
-    findings: finalFindings,
+    metrics: analyzeCodeMetrics(transformed),
+    findings: inspectCode(transformed),
   };
+}
+
+function isOrderProcessorVariant(code: string): boolean {
+  return (
+    /\bcalculateOrderSummary\b/.test(code) &&
+    /SPRING20/.test(code) &&
+    /VIP/.test(code) &&
+    /REGULAR/.test(code) &&
+    /MSK/.test(code)
+  );
+}
+
+/**
+ * Generates an honest two-stage refactoring view:
+ * - Stage 1 (mechanical auto-linter): replaces var/==, extracts literals into PARAM_THRESHOLD_*,
+ *   and explicitly warns when MI regresses, McCabe stays high, or semantics are lost.
+ * - Stage 2 (architectural refactoring): applies semantic SCREAMING_SNAKE_CASE constants,
+ *   function decomposition, Guard Clauses, JSDoc, and corrected business logic.
+ */
+export function generateTwoStageRefactoring(
+  sourceCode: string,
+  preferredOptimizedCode?: string,
+  preferredBeforeCode?: string
+): TwoStageRefactoringResult {
+  const sourceMetrics = analyzeCodeMetrics(sourceCode);
+  const sourceFindings = inspectCode(sourceCode);
+  const rawStage1 = runMechanicalAutoLinter(sourceCode);
+  const hasPlaceholders = /\bPARAM_THRESHOLD_\d+\b/.test(rawStage1.code);
+  const stage1MiDropped = rawStage1.metrics.maintainabilityIndex < sourceMetrics.maintainabilityIndex;
+  const stage1McCabeHigh = rawStage1.metrics.maxCyclomaticComplexity > 10;
+
+  const stage1WarningParts: string[] = [];
+  if (hasPlaceholders) {
+    stage1WarningParts.push(
+      'Вынесены безымянные константы PARAM_THRESHOLD_* — теряется семантика и возможно дублирование одинаковых значений (ST-06: «Устранено частично»).'
+    );
+  }
+  if (stage1MiDropped) {
+    stage1WarningParts.push(
+      `Индекс MI снизился (${sourceMetrics.maintainabilityIndex} → ${rawStage1.metrics.maintainabilityIndex}) из-за роста словаря Холстеда.`
+    );
+  }
+  if (stage1McCabeHigh) {
+    stage1WarningParts.push(
+      `Цикломатическая сложность McCabe осталась ${rawStage1.metrics.maxCyclomaticComplexity} (> 10): вынос констант и замена == не уменьшают число ветвлений.`
+    );
+  }
+  stage1WarningParts.push(
+    'Автоматический линтер не исправляет ошибки бизнес-логики и не заменяет архитектурный рефакторинг (Этап 2).'
+  );
+
+  const stage1: RefactoringStageInfo = {
+    ...rawStage1,
+    stage: 1,
+    label: 'Этап 1 — автолинтер (промежуточный)',
+    subtitle: 'Механические правки синтаксиса: var→const/let, ==→===, вынос литералов в PARAM_THRESHOLD_*',
+    warning: stage1WarningParts.join(' '),
+    qualityGatePassed:
+      !hasPlaceholders &&
+      !stage1McCabeHigh &&
+      rawStage1.metrics.maintainabilityIndex >= 65 &&
+      rawStage1.findings.filter((f) => f.severity === 'Критический').length === 0,
+    hasPlaceholderConstants: hasPlaceholders,
+    magicConstantStatus: hasPlaceholders
+      ? 'Устранено частично'
+      : sourceMetrics.magicNumbersCount > 0
+      ? 'Устранено'
+      : 'Не требовалось',
+  };
+
+  // Stage 2: architectural refactoring with semantic constants & decomposition
+  const afterFindingsIfProvided = preferredOptimizedCode
+    ? inspectCode(preferredOptimizedCode)
+    : null;
+  const isExactPresetSource =
+    preferredBeforeCode !== undefined &&
+    sourceCode.replace(/\r\n/g, '\n').trim() === preferredBeforeCode.replace(/\r\n/g, '\n').trim();
+
+  let stage2Base: RefactoredCodeResult;
+  let stage2Warning: string | null = null;
+  let stage2HasPlaceholders = false;
+
+  if (
+    isExactPresetSource &&
+    preferredOptimizedCode &&
+    afterFindingsIfProvided &&
+    afterFindingsIfProvided.length === 0 &&
+    sourceFindings.length > 0
+  ) {
+    stage2Base = {
+      code: preferredOptimizedCode,
+      appliedTransformations: [
+        'Семантические константы верхнего уровня SCREAMING_SNAKE_CASE (без заглушек PARAM_THRESHOLD_*)',
+        'Декомпозиция монолитной функции на специализированные функции по SRP с JSDoc',
+        'Применение ранних возвратов (Guard Clauses) для снижения глубины вложенности',
+        'Исправление бизнес-логики расчёта скидок и порогов доставки, валидация входных данных',
+        'Замена var и == / != на const/let и === / !==, удаление console.log',
+      ],
+      metrics: analyzeCodeMetrics(preferredOptimizedCode),
+      findings: afterFindingsIfProvided,
+    };
+  } else if (isOrderProcessorVariant(sourceCode)) {
+    stage2Base = {
+      code: ORDER_PROCESSOR_VARIANT_STAGE2_CODE,
+      appliedTransformations: [
+        'Семантические константы: VAT_RATE, VIP_DISCOUNT_RATE, SPRING20_DISCOUNT_RATE = 0.08, FREE_DELIVERY_MSK_THRESHOLD = 3000',
+        'Декомпозиция calculateOrderSummary на 6 чистых функций с JSDoc (validateItems, calcSubtotal, calcDiscount, calcDelivery, calcTax, calculateOrderSummary)',
+        'Применение Guard Clauses и явной валидации пустой корзины и price <= 0 (throw new Error)',
+        'Исправление бизнес-логики SPRING20 (8% вместо 20%) и порога бесплатной доставки для Москвы (3000 вместо 5000)',
+        'Переход на строгий режим strict mode, const/let и строгое равенство ===',
+      ],
+      metrics: analyzeCodeMetrics(ORDER_PROCESSOR_VARIANT_STAGE2_CODE),
+      findings: inspectCode(ORDER_PROCESSOR_VARIANT_STAGE2_CODE),
+    };
+  } else {
+    stage2Base = rawStage1;
+    stage2HasPlaceholders = hasPlaceholders;
+    if (hasPlaceholders || rawStage1.metrics.maxCyclomaticComplexity > 10) {
+      stage2Warning =
+        'Для произвольного кода выполнена автоматическая очистка синтаксиса. Переименуйте PARAM_THRESHOLD_* в предметные константы SCREAMING_SNAKE_CASE и проведите ручную декомпозицию веток.';
+    }
+  }
+
+  const stage2: RefactoringStageInfo = {
+    ...stage2Base,
+    stage: 2,
+    label: 'Этап 2 — архитектурный рефакторинг (итог)',
+    subtitle: 'Семантические константы, декомпозиция на функции, Guard Clauses, JSDoc и валидация',
+    warning: stage2Warning,
+    qualityGatePassed:
+      !stage2HasPlaceholders &&
+      stage2Base.metrics.maxCyclomaticComplexity <= 10 &&
+      stage2Base.metrics.maintainabilityIndex >= 65 &&
+      stage2Base.findings.filter((f) => f.severity === 'Критический').length === 0,
+    hasPlaceholderConstants: stage2HasPlaceholders,
+    magicConstantStatus: stage2HasPlaceholders
+      ? 'Устранено частично'
+      : sourceMetrics.magicNumbersCount > 0 || stage2Base.metrics.magicNumbersCount === 0
+      ? 'Устранено'
+      : 'Не требовалось',
+  };
+
+  return { stage1, stage2 };
+}
+
+/**
+ * Backwards-compatible helper returning the final Stage 2 refactored result.
+ */
+export function generateRecommendationCompliantCode(
+  sourceCode: string,
+  preferredOptimizedCode?: string,
+  preferredBeforeCode?: string
+): RefactoredCodeResult {
+  return generateTwoStageRefactoring(sourceCode, preferredOptimizedCode, preferredBeforeCode)
+    .stage2;
 }

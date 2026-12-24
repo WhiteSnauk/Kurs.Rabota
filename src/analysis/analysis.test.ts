@@ -7,6 +7,7 @@ import { runTestScenarios, estimateBranchCoverage } from './testRunner';
 import {
   estimateGostPageCount,
   generateExplanatoryNoteMarkdown,
+  generateInspectionProtocolMarkdown,
   generateMetricsReportMarkdown,
 } from './documentGenerators';
 import { generateDocxUint8Array, generatePptxUint8Array } from './officeExporters';
@@ -14,6 +15,7 @@ import { computeSideBySideDiff } from './diffEngine';
 import {
   buildTargetedRecommendations,
   generateRecommendationCompliantCode,
+  generateTwoStageRefactoring,
 } from './refactoringEngine';
 import { generateInspectionAndCodePdfUint8Array } from './pdfExporter';
 
@@ -166,7 +168,11 @@ test('officeExporters generate valid OpenXML .docx and .pptx binary archives', a
   assert.ok(estPages >= 24, `Expected full coursework note >= 24 GOST pages, got ${estPages}`);
   assert.ok(noteMd.includes('РАЗДЕЛ 1.') && noteMd.includes('РАЗДЕЛ 5.'), 'Note should include РАЗДЕЛ 1-5');
   assert.ok(noteMd.includes('# Приложение А') && noteMd.includes('# Приложение В'), 'Note should include Приложение А-В');
-  assert.ok(noteMd.includes('Таблица 1.1 —') && noteMd.includes('Таблица 3.2 —'), 'Note should include GOST table captions');
+  assert.ok(noteMd.includes('Таблица 1.1 —') && noteMd.includes('Таблица 3.2 —') && noteMd.includes('Таблица 3.3 —'), 'Note should include GOST table captions');
+  assert.ok(noteMd.includes('Этап 1. Механический автолинтер') && noteMd.includes('Этап 2. Архитектурный рефакторинг'), 'Note should include two-stage optimization table');
+  assert.ok(noteMd.includes('Анализ ограничений автоматического рефакторинга'), 'Note should include auto-refactoring limitations subsection');
+  const protocolMd = generateInspectionProtocolMarkdown(ctx);
+  assert.ok(protocolMd.includes('INSP-02') && protocolMd.includes('Устранено частично'), 'Inspection protocol should track INSP-02 (ST-06) partial remediation');
   assert.ok(noteMd.includes('<!-- TITLE_SIGNATURES -->'), 'Note should include title page signature block');
   assert.ok(noteMd.includes('<!-- APPENDIX_COVER -->'), 'Note should include standalone ПРИЛОЖЕНИЯ cover');
   assert.ok(noteMd.includes('calculateOrderSummary'), 'Note appendices should include actual module code');
@@ -187,10 +193,14 @@ test('officeExporters generate valid OpenXML .docx and .pptx binary archives', a
   assert.equal(noteDocx[0], 0x50);
   assert.equal(noteDocx[1], 0x4b);
 
-  // Verify the ZIP entries inside noteDocx do NOT include any word/header*.xml or word/footer*.xml
+  // Verify exact A4 dimensions, native vertical centering on ПРИЛОЖЕНИЯ,
+  // zero headers/footers/borders/updateFields popups, and valid cached PAGEREF bookmarks
   const zipText = Buffer.from(noteDocx).toString('latin1');
   assert.ok(!zipText.includes('word/footer'), 'Academic DOCX must NOT contain footers');
   assert.ok(!zipText.includes('word/header'), 'Academic DOCX must NOT contain headers');
+
+  assert.ok(noteMd.includes('TOC_MAIN|ВВЕДЕНИЕ|3|toc_intro'), 'СОДЕРЖАНИЕ should fit on Page 2 so ВВЕДЕНИЕ starts on Page 3');
+  assert.ok(noteMd.includes('<!-- SIG_LINE -->'), 'Title page should use crisp border signature lines');
 
   assert.ok(pptxBytes.length > 5000, 'Presentation PPTX should be non-empty');
   assert.equal(pptxBytes[0], 0x50);
@@ -316,5 +326,67 @@ test('documentGenerators never emit contradictory trend verbs when metrics are u
   assert.ok(!report.includes('снизилась с **1** до **1**'), 'Report must not say decreased when equal');
   assert.ok(!note.includes('возросла с **99%** до **99%**'), 'Note must not say increased when equal');
   assert.ok(report.includes('без изменений'), 'Equal metrics should explicitly say unchanged');
+});
+
+test('two-stage refactoring separates mechanical auto-linter (Stage 1) from semantic 6-function Stage 2', () => {
+  const pastedV1 = `// Модуль расчёта и валидации заказов (OrderProcessor) — исходная версия (V1)
+var calculateOrderSummary = function(items, clientType, promoCode, region, isExpress) {
+    var total = 0;
+    for (var i = 0; i < items.length; i++) {
+        total = total + items[i].price * items[i].qty;
+    }
+    var discount = 0;
+    if (clientType == "VIP") {
+        discount = discount + total * 0.15;
+    } else if (clientType == "REGULAR") {
+        discount = discount + total * 0.05;
+    }
+    if (promoCode == "WELCOME") {
+        discount = discount + 300;
+    } else if (promoCode == "SPRING20") {
+        discount = discount + total * 0.20;
+    }
+    if (discount > total * 0.35) {
+        discount = total * 0.35;
+    }
+    var afterDiscount = total - discount;
+    var delivery = 0;
+    if (isExpress) {
+        delivery = 450;
+    } else {
+        if (afterDiscount < 5000) {
+            if (region == "MSK") {
+                delivery = 500;
+            } else if (region == "SPB") {
+                delivery = 400;
+            } else {
+                delivery = 350;
+            }
+        }
+    }
+    var tax = afterDiscount * 0.20;
+    var finalTotal = afterDiscount + tax + delivery;
+    return { subtotal: total, discount: discount, tax: tax, delivery: delivery, total: finalTotal };
+};`;
+
+  const result = generateTwoStageRefactoring(pastedV1);
+  assert.ok(result.stage1.hasPlaceholderConstants, 'Stage 1 should expose PARAM_THRESHOLD_* placeholders');
+  assert.equal(result.stage1.magicConstantStatus, 'Устранено частично');
+  assert.equal(result.stage1.qualityGatePassed, false, 'Stage 1 must NOT pass Quality Gate');
+  assert.ok(result.stage1.warning && result.stage1.warning.length > 0, 'Stage 1 must emit a limitation warning');
+
+  assert.equal(result.stage2.hasPlaceholderConstants, false, 'Stage 2 must NOT contain PARAM_THRESHOLD_*');
+  assert.equal(result.stage2.magicConstantStatus, 'Устранено');
+  assert.equal(result.stage2.metrics.functionCount, 6, 'Stage 2 OrderProcessor variant should decompose into 6 functions');
+  assert.ok(result.stage2.metrics.maxCyclomaticComplexity <= 5, `Expected low McCabe in Stage 2, got ${result.stage2.metrics.maxCyclomaticComplexity}`);
+  assert.ok(result.stage2.code.includes('SPRING20_DISCOUNT_RATE = 0.08'), 'Stage 2 should fix SPRING20 to 8%');
+  assert.ok(result.stage2.code.includes('FREE_DELIVERY_MSK_THRESHOLD = 3000'), 'Stage 2 should fix MSK threshold to 3000');
+
+  const testRun = runTestScenarios(pastedV1, result.stage2.code, CASE_STUDY_PRESETS[0].testScenarios);
+  assert.equal(
+    testRun.filter((r) => r.passedAfter).length,
+    6,
+    `Stage 2 OrderProcessor variant must pass all 6 scenarios, got failures: ${testRun.filter((r) => !r.passedAfter).map((r) => `${r.scenarioId}:${r.errorAfter}`).join(', ')}`
+  );
 });
 

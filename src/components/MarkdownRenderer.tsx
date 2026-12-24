@@ -86,15 +86,31 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ markdown }) 
       continue;
     }
 
-    if (trimmed === '<!-- SPACER -->') {
-      blocks.push(<div key={`sp-${i}`} className="h-6" />);
+    if (
+      trimmed === '<!-- SPACER -->' ||
+      trimmed === '<!-- SPACER_LG -->' ||
+      trimmed === '<!-- SPACER_MD -->' ||
+      trimmed === '<!-- SPACER_BOTTOM -->'
+    ) {
+      const cls =
+        trimmed === '<!-- SPACER_LG -->'
+          ? 'h-14'
+          : trimmed === '<!-- SPACER_MD -->'
+          ? 'h-10'
+          : trimmed === '<!-- SPACER_BOTTOM -->'
+          ? 'h-16'
+          : 'h-6';
+      blocks.push(<div key={`sp-${i}`} className={cls} />);
       i += 1;
       continue;
     }
 
     if (trimmed === '<!-- APPENDIX_COVER -->') {
       blocks.push(
-        <div key={`appcov-${i}`} className="py-16 text-center">
+        <div
+          key={`appcov-${i}`}
+          className="min-h-[420px] flex items-center justify-center text-center"
+        >
           <p className="text-base font-bold tracking-wide text-slate-900 uppercase">ПРИЛОЖЕНИЯ</p>
         </div>
       );
@@ -115,16 +131,29 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ markdown }) 
       blocks.push(
         <div
           key={`sig-${i}`}
-          className="my-6 ml-auto w-full sm:w-[320px] space-y-1 text-sm text-slate-900"
+          className="my-4 ml-auto w-full sm:w-[340px] space-y-1 text-sm text-slate-900"
         >
-          {sigLines.map((sLine, idx) => (
-            <p
-              key={idx}
-              className={sLine === '(подпись)' ? 'text-center text-xs text-slate-700 w-[220px]' : 'leading-snug'}
-            >
-              {renderInline(sLine)}
-            </p>
-          ))}
+          {sigLines.map((sLine, idx) => {
+            if (sLine === '<!-- SIG_LINE -->') {
+              return <div key={idx} className="pt-5 border-b border-slate-900 w-full" />;
+            }
+            const isUrl = /^https?:\/\//i.test(sLine);
+            const isHint = sLine === '(подпись)';
+            return (
+              <p
+                key={idx}
+                className={
+                  isHint
+                    ? 'text-center text-xs text-slate-700 w-full'
+                    : isUrl
+                    ? 'text-xs leading-snug break-all text-slate-800'
+                    : 'leading-snug'
+                }
+              >
+                {renderInline(sLine)}
+              </p>
+            );
+          })}
         </div>
       );
       continue;
@@ -375,12 +404,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ markdown }) 
       !lines[i].trim().startsWith('|') &&
       !/^---+$/.test(lines[i].trim()) &&
       !/^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(lines[i].trim()) &&
-      lines[i].trim() !== '<!-- PAGE_BREAK -->' &&
-      lines[i].trim() !== '<!-- CENTER -->' &&
-      lines[i].trim() !== '<!-- SPACER -->' &&
-      lines[i].trim() !== '<!-- APPENDIX_COVER -->' &&
-      lines[i].trim() !== '<!-- TITLE_SIGNATURES -->' &&
-      lines[i].trim() !== '<!-- TOC_LIST -->'
+      !lines[i].trim().startsWith('<!--')
     ) {
       paraLines.push(lines[i]);
       i += 1;

@@ -1,22 +1,35 @@
 import {
   AlignmentType,
+  Bookmark,
   BorderStyle,
+  BuilderElement,
   Document,
   HeadingLevel,
   LeaderType,
   Packer,
   PageBreak,
   Paragraph,
+  Run,
+  SectionType,
   ShadingType,
+  Tab,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TabStopType,
   TextRun,
+  VerticalAlignSection,
   WidthType,
+  XmlComponent,
 } from 'docx';
 import PptxGenJS from 'pptxgenjs';
-import { DefenseContext, generatePresentationSlides } from './documentGenerators';
+import {
+  computeGostColumnWidths,
+  DefenseContext,
+  generatePresentationSlides,
+  GOST_PAGE,
+} from './documentGenerators';
 
 export interface DocxExportOptions {
   academicGost?: boolean;
@@ -107,6 +120,78 @@ function splitMarkdownTableRow(line: string): string[] {
     .map((c) => c.trim());
 }
 
+function resolveHeadingBookmark(text: string): string | null {
+  const cleaned = text.replace(/\*\*/g, '').trim();
+  if (/^ВВЕДЕНИЕ$/i.test(cleaned)) return 'toc_intro';
+  if (/^ЗАКЛЮЧЕНИЕ$/i.test(cleaned)) return 'toc_conclusion';
+  if (/^СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ$/i.test(cleaned)) return 'toc_refs';
+  if (/^ПРИЛОЖЕНИЯ$/i.test(cleaned)) return 'toc_app';
+  const secMatch = cleaned.match(/^РАЗДЕЛ\s+(\d+)\./i);
+  if (secMatch) return `toc_s${secMatch[1]}`;
+  const subMatch = cleaned.match(/^(\d+)\.(\d+)\s/);
+  if (subMatch) return `toc_s${subMatch[1]}_${subMatch[2]}`;
+  return null;
+}
+
+class FieldInstruction extends XmlComponent {
+  private readonly text: string;
+  constructor(instruction: string) {
+    super('w:instrText');
+    this.text = instruction;
+  }
+  prepForXml(): { 'w:instrText': Array<{ _attr: { 'xml:space': string } } | string> } {
+    return {
+      'w:instrText': [{ _attr: { 'xml:space': 'preserve' } }, this.text],
+    };
+  }
+}
+
+class FieldRun extends Run {
+  constructor(inner: XmlComponent, bold: boolean) {
+    super({
+      font: 'Times New Roman',
+      size: 28,
+      color: '000000',
+      bold,
+    });
+    this.root.push(inner);
+  }
+}
+
+function buildCachedPageRefRuns(bookmarkId: string, cachedPage: string, bold: boolean): Run[] {
+  return [
+    new FieldRun(
+      new BuilderElement({
+        name: 'w:fldChar',
+        attributes: { fldCharType: { key: 'w:fldCharType', value: 'begin' } },
+      }),
+      bold
+    ),
+    new FieldRun(new FieldInstruction(` PAGEREF ${bookmarkId} \\h `), bold),
+    new FieldRun(
+      new BuilderElement({
+        name: 'w:fldChar',
+        attributes: { fldCharType: { key: 'w:fldCharType', value: 'separate' } },
+      }),
+      bold
+    ),
+    new TextRun({
+      text: cachedPage,
+      bold,
+      font: 'Times New Roman',
+      size: 28,
+      color: '000000',
+    }),
+    new FieldRun(
+      new BuilderElement({
+        name: 'w:fldChar',
+        attributes: { fldCharType: { key: 'w:fldCharType', value: 'end' } },
+      }),
+      bold
+    ),
+  ];
+}
+
 function buildDocxTable(headers: string[], rows: string[][], academicGost: boolean): Table {
   const borderSpec = {
     style: BorderStyle.SINGLE,
@@ -123,12 +208,15 @@ function buildDocxTable(headers: string[], rows: string[][], academicGost: boole
     insideVertical: borderSpec,
   };
 
+  const colWidths = academicGost ? computeGostColumnWidths(headers) : undefined;
+
   const headerRow = new TableRow({
     tableHeader: true,
     cantSplit: true,
     children: headers.map(
-      (header) =>
+      (header, idx) =>
         new TableCell({
+          width: colWidths ? { size: colWidths[idx], type: WidthType.DXA } : undefined,
           shading: academicGost
             ? undefined
             : {
@@ -165,6 +253,7 @@ function buildDocxTable(headers: string[], rows: string[][], academicGost: boole
         children: headers.map((_, idx) => {
           const cellText = row[idx] ?? '';
           return new TableCell({
+            width: colWidths ? { size: colWidths[idx], type: WidthType.DXA } : undefined,
             margins: academicGost
               ? { top: 60, bottom: 60, left: 100, right: 100 }
               : { top: 80, bottom: 80, left: 120, right: 120 },
@@ -183,7 +272,11 @@ function buildDocxTable(headers: string[], rows: string[][], academicGost: boole
   );
 
   return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
+    width: academicGost
+      ? { size: GOST_PAGE.contentWidthTwips, type: WidthType.DXA }
+      : { size: 100, type: WidthType.PERCENTAGE },
+    layout: academicGost ? TableLayoutType.FIXED : undefined,
+    columnWidths: colWidths,
     borders: tableBorders,
     rows: [headerRow, ...dataRows],
   });
@@ -204,30 +297,62 @@ function buildTitleSignatureBlock(lines: string[]): Table {
     insideVertical: noBorder,
   };
 
+  const leftColTwips = 4240; // ~44% empty left half
+  const rightColTwips = GOST_PAGE.contentWidthTwips - leftColTwips; // 5399 twips (~56%)
+
   const rightParagraphs = lines.map((line) => {
     const trimmed = line.trim();
+    if (trimmed === '<!-- SIG_LINE -->') {
+      return new Paragraph({
+        spacing: { before: 220, after: 40, line: 120 },
+        border: {
+          bottom: {
+            style: BorderStyle.SINGLE,
+            size: 6,
+            color: '000000',
+            space: 1,
+          },
+        },
+        children: [
+          new TextRun({
+            text: '',
+            font: 'Times New Roman',
+            size: 10,
+          }),
+        ],
+      });
+    }
     const isSignatureHint = trimmed === '(подпись)';
+    const isUrl = /^https?:\/\//i.test(trimmed);
+    const isDateLine = /^«___»/.test(trimmed);
+    const isGradeLabel = /^Оценка:?$/i.test(trimmed);
     return new Paragraph({
       alignment: isSignatureHint ? AlignmentType.CENTER : AlignmentType.LEFT,
-      spacing: { before: 0, after: 40, line: 276 },
-      children: parseInlineRuns(trimmed, 28, { pureBlack: true }),
+      spacing: {
+        before: isDateLine ? 80 : isGradeLabel ? 140 : 0,
+        after: isSignatureHint ? 0 : isDateLine ? 60 : 50,
+        line: 276,
+      },
+      children: parseInlineRuns(trimmed, isUrl ? 22 : 28, { pureBlack: true }),
     });
   });
 
   return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
+    width: { size: GOST_PAGE.contentWidthTwips, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    columnWidths: [leftColTwips, rightColTwips],
     borders: borderless,
     rows: [
       new TableRow({
         cantSplit: true,
         children: [
           new TableCell({
-            width: { size: 48, type: WidthType.PERCENTAGE },
+            width: { size: leftColTwips, type: WidthType.DXA },
             borders: borderless,
             children: [new Paragraph({ children: [] })],
           }),
           new TableCell({
-            width: { size: 52, type: WidthType.PERCENTAGE },
+            width: { size: rightColTwips, type: WidthType.DXA },
             borders: borderless,
             children: rightParagraphs,
           }),
@@ -238,7 +363,7 @@ function buildTitleSignatureBlock(lines: string[]): Table {
 }
 
 function buildTocParagraphs(lines: string[]): Paragraph[] {
-  const TOC_RIGHT_TAB_TWIPS = 9638; // 17 cm printable width (21cm - 2.5cm - 1.5cm)
+  const TOC_RIGHT_TAB_TWIPS = GOST_PAGE.contentWidthTwips; // 9639 twips = 17.0 cm printable width
   const paragraphs: Paragraph[] = [];
 
   for (const raw of lines) {
@@ -247,16 +372,29 @@ function buildTocParagraphs(lines: string[]): Paragraph[] {
     const parts = trimmed.split('|');
     if (parts.length < 3) continue;
 
-    const [kind, title, pageNum] = parts;
-    const indentLeft =
-      kind === 'TOC_SUB2' ? 850 : kind === 'TOC_SUB' ? 425 : 0;
+    const [kind, title, pageNum, bookmarkId] = parts;
+    const indentLeft = kind === 'TOC_SUB2' ? 850 : kind === 'TOC_SUB' ? 425 : 0;
     const isBoldSection = kind === 'TOC_SECTION_BOLD';
+    const pageText = pageNum.trim();
+    const resolvedBookmark = bookmarkId?.trim() || resolveHeadingBookmark(title.trim());
+
+    const trailingChildren: Array<TextRun | Run> = resolvedBookmark
+      ? buildCachedPageRefRuns(resolvedBookmark, pageText, isBoldSection)
+      : [
+          new TextRun({
+            text: pageText,
+            bold: isBoldSection,
+            font: 'Times New Roman',
+            size: 28,
+            color: '000000',
+          }),
+        ];
 
     paragraphs.push(
       new Paragraph({
         alignment: AlignmentType.LEFT,
         indent: indentLeft > 0 ? { left: indentLeft } : undefined,
-        spacing: { before: 0, after: 40, line: 340 },
+        spacing: { before: 0, after: 10, line: 276 },
         tabStops: [
           {
             type: TabStopType.RIGHT,
@@ -273,12 +411,13 @@ function buildTocParagraphs(lines: string[]): Paragraph[] {
             color: '000000',
           }),
           new TextRun({
-            text: `\t${pageNum.trim()}`,
+            children: [new Tab()],
             bold: isBoldSection,
             font: 'Times New Roman',
             size: 28,
             color: '000000',
           }),
+          ...trailingChildren,
         ],
       })
     );
@@ -300,8 +439,23 @@ export function buildDocxFromMarkdown(
   const bodyLineSpacing = isAcademicGost ? 360 : 300; // 1.5 line spacing for GOST
 
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  const children: Array<Paragraph | Table> = [];
+  type DocSectionBucket = {
+    verticalAlign: (typeof VerticalAlignSection)[keyof typeof VerticalAlignSection];
+    children: Array<Paragraph | Table>;
+  };
+  const sectionBuckets: DocSectionBucket[] = [
+    { verticalAlign: VerticalAlignSection.TOP, children: [] },
+  ];
+  let lastWasExplicitPageBreak = false;
+  let lastStartedAppendixCover = false;
   let i = 0;
+
+  const currentChildren = () => sectionBuckets[sectionBuckets.length - 1].children;
+  const pushItem = (item: Paragraph | Table) => {
+    currentChildren().push(item);
+    lastWasExplicitPageBreak = false;
+    lastStartedAppendixCover = false;
+  };
 
   while (i < lines.length) {
     const raw = lines[i];
@@ -312,34 +466,66 @@ export function buildDocxFromMarkdown(
       continue;
     }
 
-    // Explicit page break marker
+    // Explicit page break marker (skip if transitioning into/out of a dedicated section)
     if (trimmed === '<!-- PAGE_BREAK -->') {
-      children.push(
+      const nextNonEmpty = (() => {
+        for (let j = i + 1; j < lines.length; j++) {
+          if (lines[j].trim()) return lines[j].trim();
+        }
+        return '';
+      })();
+      if (isAcademicGost && nextNonEmpty === '<!-- APPENDIX_COVER -->') {
+        i += 1;
+        continue;
+      }
+      if (isAcademicGost && lastStartedAppendixCover) {
+        sectionBuckets.push({ verticalAlign: VerticalAlignSection.TOP, children: [] });
+        lastWasExplicitPageBreak = false;
+        lastStartedAppendixCover = false;
+        i += 1;
+        continue;
+      }
+      currentChildren().push(
         new Paragraph({
           children: [new PageBreak()],
         })
       );
+      lastWasExplicitPageBreak = true;
+      lastStartedAppendixCover = false;
       i += 1;
       continue;
     }
 
-    // Standalone centered "ПРИЛОЖЕНИЯ" separator page
+    // Standalone horizontally & vertically centered "ПРИЛОЖЕНИЯ" separator sheet
     if (trimmed === '<!-- APPENDIX_COVER -->') {
-      children.push(
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { before: 4600, after: 0, line: 360 },
-          children: [
-            new TextRun({
-              text: 'ПРИЛОЖЕНИЯ',
-              bold: true,
-              font: 'Times New Roman',
-              size: 28,
-              color: '000000',
-            }),
-          ],
-        })
-      );
+      if (lastWasExplicitPageBreak && currentChildren().length > 0) {
+        currentChildren().pop();
+      }
+      sectionBuckets.push({
+        verticalAlign: VerticalAlignSection.CENTER,
+        children: [
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 0, after: 0, line: 360 },
+            children: [
+              new Bookmark({
+                id: 'toc_app',
+                children: [
+                  new TextRun({
+                    text: 'ПРИЛОЖЕНИЯ',
+                    bold: true,
+                    font: 'Times New Roman',
+                    size: 32,
+                    color: '000000',
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+      lastWasExplicitPageBreak = false;
+      lastStartedAppendixCover = true;
       i += 1;
       continue;
     }
@@ -355,12 +541,11 @@ export function buildDocxFromMarkdown(
         i += 1;
       }
       i += 1;
-      children.push(new Paragraph({ spacing: { before: 240, after: 120 }, children: [] }));
-      children.push(buildTitleSignatureBlock(sigLines));
+      pushItem(buildTitleSignatureBlock(sigLines));
       continue;
     }
 
-    // TOC block with right-aligned dotted leaders
+    // TOC block with right-aligned dotted leaders + cached PAGEREF fields
     if (trimmed === '<!-- TOC_LIST -->') {
       i += 1;
       const tocLines: string[] = [];
@@ -371,7 +556,7 @@ export function buildDocxFromMarkdown(
         i += 1;
       }
       i += 1;
-      children.push(...buildTocParagraphs(tocLines));
+      buildTocParagraphs(tocLines).forEach((p) => pushItem(p));
       continue;
     }
 
@@ -380,11 +565,11 @@ export function buildDocxFromMarkdown(
       i += 1;
       if (i < lines.length && lines[i].trim() !== '') {
         const centeredLine = lines[i].trim();
-        children.push(
+        pushItem(
           new Paragraph({
             alignment: AlignmentType.CENTER,
             spacing: isAcademicGost
-              ? { before: 40, after: 80, line: 300 }
+              ? { before: 20, after: 40, line: 276 }
               : { before: 80, after: 140, line: bodyLineSpacing },
             children: parseInlineRuns(centeredLine, bodyFontSize, { pureBlack: isAcademicGost }),
           })
@@ -394,12 +579,25 @@ export function buildDocxFromMarkdown(
       continue;
     }
 
-    // Vertical spacer marker for title page layout
-    if (trimmed === '<!-- SPACER -->') {
-      children.push(
+    // Calibrated vertical spacers for balanced full-page A4 Title Page
+    if (
+      trimmed === '<!-- SPACER_LG -->' ||
+      trimmed === '<!-- SPACER_MD -->' ||
+      trimmed === '<!-- SPACER_BOTTOM -->' ||
+      trimmed === '<!-- SPACER -->'
+    ) {
+      const beforeTwips =
+        trimmed === '<!-- SPACER_LG -->'
+          ? 1450
+          : trimmed === '<!-- SPACER_MD -->'
+          ? 1200
+          : trimmed === '<!-- SPACER_BOTTOM -->'
+          ? 1550
+          : 420;
+      pushItem(
         new Paragraph({
-          spacing: { before: 420, after: 420, line: 240 },
-          children: [],
+          spacing: { before: beforeTwips, after: 0, line: 20 },
+          children: [new TextRun({ text: '', size: 2 })],
         })
       );
       i += 1;
@@ -418,7 +616,7 @@ export function buildDocxFromMarkdown(
       codeLines.forEach((cLine, cIdx) => {
         const isFirst = cIdx === 0;
         const isLast = cIdx === codeLines.length - 1;
-        children.push(
+        pushItem(
           new Paragraph({
             spacing: isAcademicGost
               ? { before: isFirst ? 80 : 0, after: isLast ? 100 : 0, line: 240 }
@@ -447,7 +645,7 @@ export function buildDocxFromMarkdown(
     // Horizontal rule -> omit gray line in academic GOST mode
     if (/^---+$/.test(trimmed)) {
       if (!isAcademicGost) {
-        children.push(
+        pushItem(
           new Paragraph({
             spacing: { before: 120, after: 120 },
             border: {
@@ -468,7 +666,7 @@ export function buildDocxFromMarkdown(
 
     // Headings
     if (trimmed.startsWith('# ')) {
-      children.push(
+      pushItem(
         new Paragraph({
           heading: HeadingLevel.HEADING_1,
           alignment: isAcademicGost ? AlignmentType.CENTER : AlignmentType.LEFT,
@@ -500,8 +698,16 @@ export function buildDocxFromMarkdown(
           h2Text
         ) ||
           isSectionHeading);
+      const bookmarkId = isAcademicGost ? resolveHeadingBookmark(h2Text) : null;
+      const run = new TextRun({
+        text: h2Text,
+        bold: true,
+        font: 'Times New Roman',
+        size: 28,
+        color: isAcademicGost ? '000000' : '1E3A8A',
+      });
 
-      children.push(
+      pushItem(
         new Paragraph({
           heading: HeadingLevel.HEADING_2,
           alignment: isStandaloneGostTitle ? AlignmentType.CENTER : AlignmentType.LEFT,
@@ -509,15 +715,7 @@ export function buildDocxFromMarkdown(
           spacing: isAcademicGost
             ? { before: isStandaloneGostTitle ? 0 : 180, after: 160, line: 360 }
             : { before: 260, after: 140 },
-          children: [
-            new TextRun({
-              text: h2Text,
-              bold: true,
-              font: 'Times New Roman',
-              size: isAcademicGost ? 28 : 28,
-              color: isAcademicGost ? '000000' : '1E3A8A',
-            }),
-          ],
+          children: bookmarkId ? [new Bookmark({ id: bookmarkId, children: [run] })] : [run],
         })
       );
       i += 1;
@@ -525,24 +723,26 @@ export function buildDocxFromMarkdown(
     }
 
     if (trimmed.startsWith('### ')) {
-      children.push(
+      const h3Text = trimmed.slice(4).replace(/\*\*/g, '');
+      const bookmarkId = isAcademicGost ? resolveHeadingBookmark(h3Text) : null;
+      const run = new TextRun({
+        text: h3Text,
+        bold: true,
+        font: 'Times New Roman',
+        size: isAcademicGost ? 28 : 25,
+        color: isAcademicGost ? '000000' : '0F172A',
+      });
+
+      pushItem(
         new Paragraph({
           heading: HeadingLevel.HEADING_3,
           alignment: AlignmentType.LEFT,
-          indent: isAcademicGost ? { firstLine: 709 } : undefined,
+          indent: isAcademicGost ? { firstLine: GOST_PAGE.firstLineIndentTwips } : undefined,
           keepNext: true,
           spacing: isAcademicGost
             ? { before: 160, after: 100, line: 360 }
             : { before: 200, after: 100 },
-          children: [
-            new TextRun({
-              text: trimmed.slice(4).replace(/\*\*/g, ''),
-              bold: true,
-              font: 'Times New Roman',
-              size: isAcademicGost ? 28 : 25,
-              color: isAcademicGost ? '000000' : '0F172A',
-            }),
-          ],
+          children: bookmarkId ? [new Bookmark({ id: bookmarkId, children: [run] })] : [run],
         })
       );
       i += 1;
@@ -550,7 +750,7 @@ export function buildDocxFromMarkdown(
     }
 
     if (trimmed.startsWith('#### ')) {
-      children.push(
+      pushItem(
         new Paragraph({
           heading: HeadingLevel.HEADING_4,
           alignment: isAcademicGost ? AlignmentType.CENTER : AlignmentType.LEFT,
@@ -576,7 +776,7 @@ export function buildDocxFromMarkdown(
 
     // Table caption ("Таблица X.X — ...")
     if (isAcademicGost && /^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(trimmed)) {
-      children.push(
+      pushItem(
         new Paragraph({
           alignment: AlignmentType.LEFT,
           keepNext: true,
@@ -597,8 +797,8 @@ export function buildDocxFromMarkdown(
         rows.push(splitMarkdownTableRow(lines[i]));
         i += 1;
       }
-      children.push(buildDocxTable(headers, rows, isAcademicGost));
-      children.push(
+      pushItem(buildDocxTable(headers, rows, isAcademicGost));
+      pushItem(
         new Paragraph({
           spacing: isAcademicGost ? { before: 0, after: 100, line: 240 } : { after: 120 },
           children: [],
@@ -610,10 +810,10 @@ export function buildDocxFromMarkdown(
     // Bullet item: ГОСТ em-dash paragraph with 1.25 cm indent (matches ОТЧЁТ ПП p. 8, 17)
     if (trimmed.startsWith('- ')) {
       if (isAcademicGost) {
-        children.push(
+        pushItem(
           new Paragraph({
             alignment: AlignmentType.JUSTIFIED,
-            indent: { firstLine: 709 },
+            indent: { firstLine: GOST_PAGE.firstLineIndentTwips },
             spacing: { before: 0, after: 0, line: bodyLineSpacing },
             children: [
               new TextRun({
@@ -627,7 +827,7 @@ export function buildDocxFromMarkdown(
           })
         );
       } else {
-        children.push(
+        pushItem(
           new Paragraph({
             bullet: { level: 0 },
             alignment: AlignmentType.LEFT,
@@ -642,10 +842,12 @@ export function buildDocxFromMarkdown(
 
     // Numbered item
     if (/^\d+\.\s/.test(trimmed)) {
-      children.push(
+      pushItem(
         new Paragraph({
           alignment: isAcademicGost ? AlignmentType.JUSTIFIED : AlignmentType.LEFT,
-          indent: isAcademicGost ? { firstLine: 709 } : { left: 360 },
+          indent: isAcademicGost
+            ? { firstLine: GOST_PAGE.firstLineIndentTwips }
+            : { left: 360 },
           spacing: isAcademicGost
             ? { before: 0, after: 0, line: bodyLineSpacing }
             : { before: 40, after: 60, line: bodyLineSpacing },
@@ -668,12 +870,7 @@ export function buildDocxFromMarkdown(
       !lines[i].trim().startsWith('|') &&
       !/^---+$/.test(lines[i].trim()) &&
       !(isAcademicGost && /^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(lines[i].trim())) &&
-      lines[i].trim() !== '<!-- PAGE_BREAK -->' &&
-      lines[i].trim() !== '<!-- CENTER -->' &&
-      lines[i].trim() !== '<!-- SPACER -->' &&
-      lines[i].trim() !== '<!-- APPENDIX_COVER -->' &&
-      lines[i].trim() !== '<!-- TITLE_SIGNATURES -->' &&
-      lines[i].trim() !== '<!-- TOC_LIST -->'
+      !lines[i].trim().startsWith('<!--')
     ) {
       paraLines.push(lines[i]);
       i += 1;
@@ -700,11 +897,14 @@ export function buildDocxFromMarkdown(
       }
     });
 
-    children.push(
+    pushItem(
       new Paragraph({
         alignment:
           isAcademicGost && !hasExplicitBreak ? AlignmentType.JUSTIFIED : AlignmentType.LEFT,
-        indent: isAcademicGost && !hasExplicitBreak ? { firstLine: 709 } : undefined,
+        indent:
+          isAcademicGost && !hasExplicitBreak
+            ? { firstLine: GOST_PAGE.firstLineIndentTwips }
+            : undefined,
         spacing: isAcademicGost
           ? { before: 0, after: 0, line: bodyLineSpacing }
           : { before: 40, after: 100, line: bodyLineSpacing },
@@ -716,22 +916,26 @@ export function buildDocxFromMarkdown(
   return new Document({
     title: documentTitle,
     creator: 'МетрикаКод',
-    sections: [
-      {
-        properties: {
-          page: {
-            margin: {
-              top: 1134, // 2 cm
-              bottom: 1134, // 2 cm
-              left: 1417, // 2.5 cm
-              right: 850, // 1.5 cm
-            },
+    sections: sectionBuckets.map((bucket, idx) => ({
+      properties: {
+        type: idx === 0 ? undefined : SectionType.NEXT_PAGE,
+        verticalAlign: bucket.verticalAlign,
+        page: {
+          size: {
+            width: GOST_PAGE.widthTwips, // Exact A4 (210 mm)
+            height: GOST_PAGE.heightTwips, // Exact A4 (297 mm)
+          },
+          margin: {
+            top: GOST_PAGE.marginTopTwips, // 2 cm
+            bottom: GOST_PAGE.marginBottomTwips, // 2 cm
+            left: GOST_PAGE.marginLeftTwips, // 2.5 cm
+            right: GOST_PAGE.marginRightTwips, // 1.5 cm
           },
         },
-        // No headers, no footers, no page frames per user requirement
-        children,
       },
-    ],
+      // No headers, no footers, no page frames per user requirement
+      children: bucket.children,
+    })),
   });
 }
 

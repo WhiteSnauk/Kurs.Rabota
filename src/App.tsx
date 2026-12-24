@@ -625,6 +625,8 @@ export default function App() {
               afterMetrics={afterMetrics}
               beforeFindings={beforeFindings}
               afterFindings={afterFindings}
+              scenarios={allScenarios}
+              testResults={testResults}
               lastAnalyzedAt={lastAnalyzedAt}
               onApplyRecommendedCode={handleApplyRecommendedCode}
               onExportPdf={handleExportPdf}

@@ -37,13 +37,17 @@ function stripLayoutMarkers(md: string): string {
   return md
     .replace(/<!--\s*TOC_LIST\s*-->\n*/g, '')
     .replace(/<!--\s*\/TOC_LIST\s*-->\n*/g, '')
-    .replace(/^(TOC_MAIN|TOC_SECTION|TOC_SECTION_BOLD|TOC_SUB|TOC_SUB2)\|([^|]+)\|(.+)$/gm, (_m, _k, title, page) => {
-      return `- ${title} — стр. ${page}`;
-    })
+    .replace(
+      /^(TOC_MAIN|TOC_SECTION|TOC_SECTION_BOLD|TOC_SUB|TOC_SUB2)\|([^|]+)\|([^|\n]+)(?:\|[^\n]+)?$/gm,
+      (_m, _k, title, page) => {
+        return `- ${title} — стр. ${page}`;
+      }
+    )
+    .replace(/<!--\s*SIG_LINE\s*-->/g, '____________________________')
     .replace(/<!--\s*TITLE_SIGNATURES\s*-->\n*/g, '\n')
     .replace(/<!--\s*\/TITLE_SIGNATURES\s*-->\n*/g, '\n')
     .replace(/<!--\s*APPENDIX_COVER\s*-->\n*/g, '## ПРИЛОЖЕНИЯ\n\n')
-    .replace(/<!--\s*SPACER\s*-->\n*/g, '\n')
+    .replace(/<!--\s*SPACER(?:_LG|_MD|_BOTTOM)?\s*-->\n*/g, '\n')
     .replace(/<!--\s*PAGE_BREAK\s*-->\n*/g, '\n---\n\n')
     .replace(/<!--\s*CENTER\s*-->\n*/g, '');
 }
@@ -302,32 +306,6 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="meta-org" className="block text-xs font-medium text-slate-700 mb-1">
-              Учебное заведение
-            </label>
-            <input
-              id="meta-org"
-              type="text"
-              value={context.meta.organizationName}
-              onChange={(e) => updateField('organizationName', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="meta-repo" className="block text-xs font-medium text-slate-700 mb-1">
-              Ссылка на репозиторий Git
-            </label>
-            <input
-              id="meta-repo"
-              type="text"
-              value={context.meta.repoUrl}
-              onChange={(e) => updateField('repoUrl', e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div>
             <label htmlFor="meta-year" className="block text-xs font-medium text-slate-700 mb-1">
               Год защиты
             </label>
@@ -337,6 +315,19 @@ export const DefensePackageView: React.FC<DefensePackageViewProps> = ({
               value={context.meta.year}
               onChange={(e) => updateField('year', e.target.value)}
               className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2">
+            <label htmlFor="meta-org" className="block text-xs font-medium text-slate-700 mb-1">
+              Учебное заведение
+            </label>
+            <input
+              id="meta-org"
+              type="text"
+              value={context.meta.organizationName}
+              onChange={(e) => updateField('organizationName', e.target.value)}
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
         </div>

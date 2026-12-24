@@ -14,9 +14,15 @@ import {
 import { computeSideBySideDiff } from '../analysis/diffEngine';
 import {
   buildTargetedRecommendations,
-  generateRecommendationCompliantCode,
+  generateTwoStageRefactoring,
 } from '../analysis/refactoringEngine';
-import { CodeMetrics, InspectionFinding } from '../analysis/types';
+import { runTestScenarios } from '../analysis/testRunner';
+import {
+  CodeMetrics,
+  InspectionFinding,
+  TestExecutionResult,
+  TestScenario,
+} from '../analysis/types';
 
 interface RecommendationsViewProps {
   analyzedBeforeCode: string;
@@ -26,6 +32,8 @@ interface RecommendationsViewProps {
   afterMetrics: CodeMetrics;
   beforeFindings: InspectionFinding[];
   afterFindings: InspectionFinding[];
+  scenarios: TestScenario[];
+  testResults: TestExecutionResult[];
   lastAnalyzedAt: string;
   onApplyRecommendedCode: (code: string) => void;
   onExportPdf: (overrideCode?: string, appliedTransformations?: string[]) => Promise<void>;
@@ -41,12 +49,15 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
   afterMetrics,
   beforeFindings,
   afterFindings,
+  scenarios,
+  testResults,
   lastAnalyzedAt,
   onApplyRecommendedCode,
   onExportPdf,
   isExportingPdf,
   pdfStatusMsg,
 }) => {
+  const [selectedStage, setSelectedStage] = useState<'stage1' | 'stage2'>('stage2');
   const [previewTab, setPreviewTab] = useState<'code' | 'diff'>('code');
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -61,9 +72,9 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
     [beforeMetrics, beforeFindings, afterMetrics, afterFindings]
   );
 
-  const refactoredResult = useMemo(
+  const twoStage = useMemo(
     () =>
-      generateRecommendationCompliantCode(
+      generateTwoStageRefactoring(
         analyzedBeforeCode,
         preferredAfterCode,
         preferredBeforeCode
@@ -71,9 +82,25 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
     [analyzedBeforeCode, preferredAfterCode, preferredBeforeCode]
   );
 
+  const stageTestStats = useMemo(() => {
+    if (scenarios.length === 0) {
+      return { stage1Passed: 0, stage2Passed: 0, total: 0 };
+    }
+    const stageRun = runTestScenarios(twoStage.stage1.code, twoStage.stage2.code, scenarios);
+    return {
+      stage1Passed: stageRun.filter((r) => r.passedBefore).length,
+      stage2Passed: stageRun.filter((r) => r.passedAfter).length,
+      total: scenarios.length,
+    };
+  }, [twoStage.stage1.code, twoStage.stage2.code, scenarios]);
+
+  const activeStage = selectedStage === 'stage1' ? twoStage.stage1 : twoStage.stage2;
+  const activeStagePassedTests =
+    selectedStage === 'stage1' ? stageTestStats.stage1Passed : stageTestStats.stage2Passed;
+
   const diffPreview = useMemo(
-    () => computeSideBySideDiff(analyzedBeforeCode, refactoredResult.code),
-    [analyzedBeforeCode, refactoredResult.code]
+    () => computeSideBySideDiff(analyzedBeforeCode, activeStage.code),
+    [analyzedBeforeCode, activeStage.code]
   );
 
   const inspectedFnList =
@@ -83,13 +110,18 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
 
   const handleCopyCode = async () => {
     try {
-      await navigator.clipboard.writeText(refactoredResult.code);
+      await navigator.clipboard.writeText(activeStage.code);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 1800);
     } catch {
       setCopiedCode(false);
     }
   };
+
+  const passedAfterTests = testResults.filter((r) => r.passedAfter).length;
+  const totalTests = scenarios.length;
+  const criticalAfterCount = afterFindings.filter((f) => f.severity === 'Критический').length;
+  const hasAllTestsPassed = totalTests === 0 || passedAfterTests === totalTests;
 
   const competencyMatrix = [
     {
@@ -108,13 +140,13 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
       code: 'ПК 2.5',
       title: 'Сопровождение, оптимизация и документирование кода',
       evidence:
-        'Проведён рефакторинг с ростом MI и индекса связности, оформлены рекомендации, протокол, пояснительная записка и Git-история.',
+        'Проведён двухэтапный рефакторинг с ростом MI и индекса связности, оформлены рекомендации, протокол, пояснительная записка и Git-история.',
     },
   ];
 
   const qualityGates = [
     {
-      label: 'Цикломатическая сложность функции',
+      label: 'Цикломатическая сложность (McCabe)',
       target: '≤ 10',
       actual: String(afterMetrics.maxCyclomaticComplexity),
       passed: afterMetrics.maxCyclomaticComplexity <= 10,
@@ -134,10 +166,18 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
     {
       label: 'Критические дефекты инспекции',
       target: '0',
-      actual: String(afterFindings.filter((f) => f.severity === 'Критический').length),
-      passed: afterFindings.filter((f) => f.severity === 'Критический').length === 0,
+      actual: String(criticalAfterCount),
+      passed: criticalAfterCount === 0,
+    },
+    {
+      label: 'Функциональные тесты (Версия 2)',
+      target: totalTests > 0 ? `${totalTests}/${totalTests}` : '—',
+      actual: totalTests > 0 ? `${passedAfterTests}/${totalTests}` : '—',
+      passed: hasAllTestsPassed,
     },
   ];
+
+  const overallGatePassed = qualityGates.every((g) => g.passed);
 
   return (
     <div className="space-y-6">
@@ -152,23 +192,37 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
             Последняя проверка кода: {lastAnalyzedAt} · Функции: {inspectedFnList}
           </span>
         </div>
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {qualityGates.map((gate) => (
             <div key={gate.label} className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
               <p className="text-xs text-slate-500">{gate.label}</p>
-              <div className="mt-2 flex items-baseline justify-between font-mono tabular-nums">
+              <div className="mt-2 flex items-baseline justify-between gap-2 font-mono tabular-nums">
                 <span className="text-xl font-bold text-slate-900">{gate.actual}</span>
                 <span
-                  className={`text-xs font-semibold ${
+                  className={`text-[11px] font-semibold ${
                     gate.passed ? 'text-emerald-700' : 'text-amber-700'
                   }`}
                 >
-                  норма {gate.target} · {gate.passed ? 'Пройден' : 'Проверить'}
+                  {gate.passed ? 'Пройден' : 'Не пройден'}
                 </span>
               </div>
+              <p className="mt-1 text-[11px] font-mono text-slate-500">норма {gate.target}</p>
             </div>
           ))}
         </div>
+
+        {!overallGatePassed && (
+          <div
+            role="alert"
+            className="mt-4 p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-950"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <span className="font-semibold">Предупреждение Quality Gate: </span>
+              «0 стилевых нарушений» не означает готовность кода, если McCabe &gt; 10, MI &lt; 65 или проходят не все тесты ({passedAfterTests}/{totalTests}). Требуется завершить архитектурный этап (Этап 2).
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Dynamic Recommendations Targeted at Recently Checked Code */}
@@ -242,19 +296,128 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
         </div>
       </section>
 
-      {/* Complete Recommendation-Compliant Code Preview */}
+      {/* Two-Stage Optimization & Code Preview */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Код, изменённый полностью в соответствии с рекомендациями
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-              MI: {beforeMetrics.maintainabilityIndex} → {refactoredResult.metrics.maintainabilityIndex} · McCabe max: {beforeMetrics.maxCyclomaticComplexity} → {refactoredResult.metrics.maxCyclomaticComplexity} · Нарушений: {beforeFindings.length} → {refactoredResult.findings.length}
-            </p>
+        <div className="px-5 py-4 border-b border-slate-200 space-y-4">
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Код по рекомендациям — двухэтапная оптимизация
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {activeStage.subtitle}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedStage('stage1')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  selectedStage === 'stage1'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Этап 1 — автолинтер (промежуточный)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedStage('stage2')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  selectedStage === 'stage2'
+                    ? 'bg-blue-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Этап 2 — архитектурный рефакторинг (итог)
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Live Stage Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs font-mono tabular-nums">
+            <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-[11px] font-sans text-slate-500">Функции</div>
+              <div className="font-bold text-slate-900 mt-0.5">
+                {beforeMetrics.functionCount} → {activeStage.metrics.functionCount}
+              </div>
+            </div>
+            <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-[11px] font-sans text-slate-500">McCabe max</div>
+              <div
+                className={`font-bold mt-0.5 ${
+                  activeStage.metrics.maxCyclomaticComplexity <= 10
+                    ? 'text-emerald-700'
+                    : 'text-amber-700'
+                }`}
+              >
+                {beforeMetrics.maxCyclomaticComplexity} → {activeStage.metrics.maxCyclomaticComplexity}
+              </div>
+            </div>
+            <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-[11px] font-sans text-slate-500">Вложенность</div>
+              <div className="font-bold text-slate-900 mt-0.5">
+                {beforeMetrics.maxNestingDepth} → {activeStage.metrics.maxNestingDepth}
+              </div>
+            </div>
+            <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-[11px] font-sans text-slate-500">Индекс MI</div>
+              <div
+                className={`font-bold mt-0.5 ${
+                  activeStage.metrics.maintainabilityIndex >= beforeMetrics.maintainabilityIndex &&
+                  activeStage.metrics.maintainabilityIndex >= 65
+                    ? 'text-emerald-700'
+                    : 'text-amber-700'
+                }`}
+              >
+                {beforeMetrics.maintainabilityIndex} → {activeStage.metrics.maintainabilityIndex}
+              </div>
+            </div>
+            <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-[11px] font-sans text-slate-500">ST-06 / Нарушения</div>
+              <div className="font-bold text-slate-900 mt-0.5">
+                {beforeFindings.length} → {activeStage.findings.length}{' '}
+                <span className="font-sans font-normal text-[10px] text-slate-500">
+                  ({activeStage.magicConstantStatus})
+                </span>
+              </div>
+            </div>
+            <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-[11px] font-sans text-slate-500">Тесты</div>
+              <div
+                className={`font-bold mt-0.5 ${
+                  stageTestStats.total === 0 || activeStagePassedTests === stageTestStats.total
+                    ? 'text-emerald-700'
+                    : 'text-amber-700'
+                }`}
+              >
+                {stageTestStats.total > 0
+                  ? `${activeStagePassedTests}/${stageTestStats.total}`
+                  : '—'}
+              </div>
+            </div>
+          </div>
+
+          {activeStage.warning && (
+            <div
+              role="alert"
+              className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-950"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                <span className="font-semibold">
+                  {selectedStage === 'stage1'
+                    ? 'Ограничения механического автолинтера: '
+                    : 'Требуется ручная доработка: '}
+                </span>
+                {activeStage.warning}
+              </p>
+            </div>
+          )}
+
+          {/* Actions Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
@@ -265,7 +428,7 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Итоговый код
+                {selectedStage === 'stage1' ? 'Код Этапа 1' : 'Итоговый код (Этап 2)'}
               </button>
               <button
                 type="button"
@@ -281,48 +444,56 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {copiedCode ? (
-                <Check className="w-3.5 h-3.5 text-emerald-700" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              {copiedCode ? 'Скопировано' : 'Копировать код'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copiedCode ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedCode ? 'Скопировано' : 'Копировать код'}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => onApplyRecommendedCode(refactoredResult.code)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Подставить в Версию 2
-            </button>
+              <button
+                type="button"
+                onClick={() => onApplyRecommendedCode(activeStage.code)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedStage === 'stage1'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-blue-700 hover:bg-blue-800'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {selectedStage === 'stage1'
+                  ? 'Подставить как иллюстрацию в Версию 2'
+                  : 'Подставить в Версию 2'}
+              </button>
 
-            <button
-              type="button"
-              disabled={isExportingPdf}
-              onClick={() =>
-                onExportPdf(refactoredResult.code, refactoredResult.appliedTransformations)
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
-            >
-              {isExportingPdf ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Генерация PDF...
-                </>
-              ) : (
-                <>
-                  <FileDown className="w-3.5 h-3.5" />
-                  Скачать PDF (код + инспекция)
-                </>
-              )}
-            </button>
+              <button
+                type="button"
+                disabled={isExportingPdf}
+                onClick={() =>
+                  onExportPdf(activeStage.code, activeStage.appliedTransformations)
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+              >
+                {isExportingPdf ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Генерация PDF...
+                  </>
+                ) : (
+                  <>
+                    <FileDown className="w-3.5 h-3.5" />
+                    Скачать PDF (код + инспекция)
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -340,12 +511,19 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12">
           <div className="lg:col-span-4 p-5 bg-slate-50 border-b lg:border-b-0 lg:border-r border-slate-200 space-y-3">
             <h3 className="text-xs font-semibold text-slate-800">
-              Применённые изменения ({refactoredResult.appliedTransformations.length})
+              {selectedStage === 'stage1'
+                ? 'Правки автолинтера (Этап 1)'
+                : 'Применённые архитектурные изменения (Этап 2)'}{' '}
+              ({activeStage.appliedTransformations.length})
             </h3>
             <ul className="space-y-2.5 text-xs text-slate-700">
-              {refactoredResult.appliedTransformations.map((item, idx) => (
+              {activeStage.appliedTransformations.map((item, idx) => (
                 <li key={idx} className="flex items-start gap-2 leading-relaxed">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 mt-0.5 shrink-0" />
+                  {selectedStage === 'stage1' ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 mt-0.5 shrink-0" />
+                  )}
                   <span>{item}</span>
                 </li>
               ))}
@@ -359,12 +537,12 @@ export const RecommendationsView: React.FC<RecommendationsViewProps> = ({
                   aria-hidden="true"
                   className="select-none py-4 px-3 text-right text-[11px] text-slate-500 bg-slate-950/40 border-r border-slate-800 tabular-nums shrink-0"
                 >
-                  {refactoredResult.code.split('\n').map((_, idx) => (
+                  {activeStage.code.split('\n').map((_, idx) => (
                     <div key={idx}>{idx + 1}</div>
                   ))}
                 </div>
                 <pre className="p-4 whitespace-pre text-slate-100 flex-1">
-                  {refactoredResult.code}
+                  {activeStage.code}
                 </pre>
               </div>
             ) : (

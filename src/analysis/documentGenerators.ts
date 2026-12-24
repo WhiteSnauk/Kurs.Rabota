@@ -7,6 +7,8 @@ import {
   TestExecutionResult,
   TestScenario,
 } from './types';
+import { generateTwoStageRefactoring } from './refactoringEngine';
+import { runTestScenarios } from './testRunner';
 
 export interface DefenseContext {
   presetTitle: string;
@@ -25,52 +27,362 @@ export interface DefenseContext {
   afterCode?: string;
 }
 
-function estimateBlockGostPages(cleanBlock: string): number {
-  const clean = cleanBlock.trim();
-  if (!clean) return 0;
-  if (clean.includes('<!-- APPENDIX_COVER -->') || clean.includes('<!-- TITLE_SIGNATURES -->')) {
-    return 1;
-  }
-  const lines = clean.split('\n');
-  let weightedLines = 0;
-  let inCode = false;
-  let inToc = false;
+export const GOST_PAGE = {
+  widthTwips: 11906, // 210 mm (A4)
+  heightTwips: 16838, // 297 mm (A4)
+  marginTopTwips: 1134, // 2.0 cm
+  marginBottomTwips: 1134, // 2.0 cm
+  marginLeftTwips: 1417, // 2.5 cm
+  marginRightTwips: 850, // 1.5 cm
+  contentWidthTwips: 9639, // 17.0 cm
+  contentHeightTwips: 14570, // 25.7 cm
+  firstLineIndentTwips: 709, // 1.25 cm
+} as const;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed === '<!-- TOC_LIST -->') {
-      inToc = true;
+export function computeGostColumnWidths(headers: string[]): number[] {
+  const weights = headers.map((raw) => {
+    const h = raw.replace(/\*\*/g, '').trim().toLowerCase();
+    if (/^(id|№)$/.test(h)) return 0.55;
+    if (/^(код|код правила|правило)$/.test(h)) return 0.72;
+    if (/^(срабатываний|ед\.\s*изм\.)$/.test(h)) return 0.78;
+    if (/^(локация|критичность|уровень|статус|статус оценки|категория|группа|префикс коммита)$/.test(h)) return 0.95;
+    if (/^(до оптимизации|после оптимизации|изменение|порог нормы|зелёная|жёлтая|красная|версия 1|версия 2)/.test(h)) return 1.0;
+    if (/^(входные данные|ожидаемый результат|ветка репозитория|целевая функция)/.test(h)) return 1.2;
+    if (/^(описание|рекомендация|назначение|инженерное содержание|условие срабатывания|наименование нарушения|состав зафиксированных|инженерный эффект|контролируемые ветвления|сценарий проверки|измеримые индикаторы)/.test(h)) return 1.75;
+    return 1.15;
+  });
+
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0) || 1;
+  const widths = weights.map((w) =>
+    Math.max(600, Math.round((w / totalWeight) * GOST_PAGE.contentWidthTwips))
+  );
+  const diff = GOST_PAGE.contentWidthTwips - widths.reduce((acc, w) => acc + w, 0);
+  if (widths.length > 0) {
+    widths[widths.length - 1] += diff;
+  }
+  return widths;
+}
+
+// Approximate Times New Roman advance widths in em units (matches Word Windows Cyrillic metrics closely)
+function charWidthPt(ch: string, fontSizePt: number, bold = false, mono = false): number {
+  if (mono) return fontSizePt * 0.6; // Courier New is exactly 600/1000 em
+  const b = bold ? 1.045 : 1.0;
+  if (ch === ' ') return fontSizePt * 0.25 * b;
+  if (".,:;'|!iIjlіІ()[]{}1".includes(ch)) return fontSizePt * 0.27 * b;
+  if ('-–—'.includes(ch)) return fontSizePt * (ch === '—' ? 1.0 : ch === '–' ? 0.5 : 0.33) * b;
+  if ('мжшщфюыМЖШЩФЮЫMWQmw'.includes(ch)) return fontSizePt * 0.72 * b;
+  if ('грезтсчцхГЗРПТСКХVXYZ'.includes(ch)) return fontSizePt * 0.5 * b;
+  if ((ch >= 'А' && ch <= 'Я') || ch === 'Ё' || (ch >= 'A' && ch <= 'Z')) {
+    return fontSizePt * 0.64 * b;
+  }
+  if (ch >= '0' && ch <= '9') return fontSizePt * 0.5 * b;
+  return fontSizePt * 0.46 * b;
+}
+
+function wrapTextLinesPt(
+  text: string,
+  maxWidthPt: number,
+  firstLineIndentPt: number,
+  fontSizePt: number,
+  bold = false,
+  mono = false
+): number {
+  if (!text) return 1;
+  const tokens = text.split(/(\s+)/).filter(Boolean);
+  let lines = 1;
+  let curW = firstLineIndentPt;
+  for (const tok of tokens) {
+    let tw = 0;
+    for (const ch of tok) tw += charWidthPt(ch, fontSizePt, bold, mono);
+    if (/^\s+$/.test(tok)) {
+      if (curW + tw <= maxWidthPt) curW += tw;
       continue;
     }
-    if (trimmed === '<!-- /TOC_LIST -->') {
-      inToc = false;
-      continue;
+    if (curW > firstLineIndentPt && curW + tw > maxWidthPt) {
+      lines += 1;
+      curW = 0;
     }
-    if (trimmed.startsWith('```')) {
-      inCode = !inCode;
-      weightedLines += 0.35;
-      continue;
-    }
-    if (!trimmed) {
-      weightedLines += 0.12;
-      continue;
-    }
-    if (inToc) {
-      weightedLines += 1.05;
-      continue;
-    }
-    if (inCode) {
-      weightedLines += 0.62;
-    } else if (trimmed.startsWith('|')) {
-      weightedLines += Math.max(0.8, Math.ceil(trimmed.length / 100) * 0.62);
-    } else if (trimmed.startsWith('#')) {
-      weightedLines += 1.85;
+    if (tw > maxWidthPt) {
+      const usable = Math.max(20, maxWidthPt - curW);
+      const rem = tw - usable;
+      if (rem > 0) {
+        const extra = Math.ceil(rem / maxWidthPt);
+        lines += extra;
+        curW = rem - (extra - 1) * maxWidthPt;
+      } else {
+        curW += tw;
+      }
     } else {
-      // Times New Roman 14pt, 1.5 line spacing, 1.25cm indent, 0pt paragraph spacing: ~72 chars/line, ~29 lines/page
-      weightedLines += Math.max(1, Math.ceil((trimmed.length + 5) / 72));
+      curW += tw;
     }
   }
-  return Math.max(1, Math.ceil(weightedLines / 29));
+  return Math.max(1, lines);
+}
+
+function stripInlineMd(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(?<![\wА-Яа-яЁё])_([^_\n]+)_(?![\wА-Яа-яЁё])/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1');
+}
+
+function isGostTableSep(line: string): boolean {
+  const cleaned = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells = cleaned.split('|').map((c) => c.trim());
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function splitGostTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+interface SimulatedBlockLayout {
+  pageCount: number;
+  subsectionOffsets: Map<string, number>;
+}
+
+function simulateGostBlockLayout(cleanBlock: string): SimulatedBlockLayout {
+  const clean = cleanBlock.trim();
+  const subsectionOffsets = new Map<string, number>();
+  if (!clean) return { pageCount: 0, subsectionOffsets };
+  if (clean.includes('<!-- APPENDIX_COVER -->') || clean.includes('<!-- TITLE_SIGNATURES -->')) {
+    return { pageCount: 1, subsectionOffsets };
+  }
+
+  const contentWpt = GOST_PAGE.contentWidthTwips / 20; // 481.95 pt
+  const contentHpt = GOST_PAGE.contentHeightTwips / 20; // 728.5 pt
+  const indentPt = GOST_PAGE.firstLineIndentTwips / 20; // 35.45 pt
+
+  // Times New Roman native line height in Word: (1825 + 443 + 87) / 2048 ≈ 1.1499
+  const tnrSingle = (pt: number) => pt * 1.15;
+  const line360 = tnrSingle(14) * 1.5; // 24.15 pt (1.5 spacing @ 14pt)
+  const line276 = tnrSingle(14) * (276 / 240); // 18.515 pt
+  const lineCode = 9.5 * 1.14; // 10.83 pt (Courier New 9.5pt single)
+  const lineTblHead = 12 * 1.15; // 13.8 pt
+  const lineTblBody = 11 * 1.15; // 12.65 pt
+
+  let curPage = 0; // 0-based within block
+  let y = 0;
+
+  const ensureSpace = (needed: number) => {
+    if (y > 0 && y + needed > contentHpt) {
+      curPage += 1;
+      y = 0;
+    }
+  };
+
+  const addBox = (h: number, keepWithNextHeight = 0) => {
+    ensureSpace(h + keepWithNextHeight);
+    y += h;
+  };
+
+  const lines = clean.split('\n');
+  let i = 0;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (!trimmed || /^---+$/.test(trimmed)) {
+      i += 1;
+      continue;
+    }
+
+    if (trimmed === '<!-- TOC_LIST -->') {
+      i += 1;
+      while (i < lines.length && lines[i].trim() !== '<!-- /TOC_LIST -->') {
+        const parts = lines[i].trim().split('|');
+        if (parts.length >= 3) {
+          const kind = parts[0];
+          const title = parts[1].trim();
+          const pageStr = parts[2].trim();
+          const leftPt = kind === 'TOC_SUB2' ? 42.5 : kind === 'TOC_SUB' ? 21.25 : 0;
+          const bold = kind === 'TOC_SECTION_BOLD';
+          const n = wrapTextLinesPt(`${title} .... ${pageStr}`, contentWpt - leftPt, 0, 14, bold);
+          addBox(n * line276 + 0.5);
+        }
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (trimmed === '<!-- CENTER -->') {
+      i += 1;
+      if (i < lines.length && lines[i].trim() !== '') {
+        const cLine = stripInlineMd(lines[i].trim());
+        const n = wrapTextLinesPt(cLine, contentWpt, 0, 14);
+        addBox(2 + n * (tnrSingle(14) * 1.25) + 4);
+        i += 1;
+      }
+      continue;
+    }
+
+    if (trimmed === '<!-- SPACER -->') {
+      addBox(42);
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('```')) {
+      i += 1;
+      const codeLines: string[] = [];
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      codeLines.forEach((cLine, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === codeLines.length - 1;
+        const n = wrapTextLinesPt(cLine || ' ', contentWpt, 0, 9.5, false, true);
+        addBox((isFirst ? 4 : 0) + n * lineCode + (isLast ? 5 : 0));
+      });
+      continue;
+    }
+
+    if (trimmed.startsWith('# ')) {
+      const n = wrapTextLinesPt(stripInlineMd(trimmed.slice(2)), contentWpt, 0, 14, true);
+      addBox(n * line360 + 10, line360);
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('## ')) {
+      const text = stripInlineMd(trimmed.slice(3));
+      const isStandalone =
+        /^(СОДЕРЖАНИЕ|ВВЕДЕНИЕ|ЗАКЛЮЧЕНИЕ|СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ|ПРИЛОЖЕНИЕ|РАЗДЕЛ\s+\d+)/i.test(
+          text
+        );
+      const n = wrapTextLinesPt(text, contentWpt, 0, 14, true);
+      addBox((isStandalone ? 0 : 9) + n * line360 + 8, line360);
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      const title = stripInlineMd(trimmed.slice(4));
+      const n = wrapTextLinesPt(title, contentWpt, indentPt, 14, true);
+      const h = 8 + n * line360 + 5;
+      // Keep heading together with at least 1 following line of text
+      ensureSpace(h + line360);
+      const subMatch = title.match(/^(\d+\.\d+)/);
+      if (subMatch) {
+        subsectionOffsets.set(subMatch[1], curPage);
+      }
+      y += h;
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('#### ')) {
+      const n = wrapTextLinesPt(stripInlineMd(trimmed.slice(5)), contentWpt, 0, 14, true);
+      addBox(7 + n * line360 + 5, line360);
+      i += 1;
+      continue;
+    }
+
+    if (/^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(trimmed)) {
+      const n = wrapTextLinesPt(stripInlineMd(trimmed), contentWpt, 0, 14);
+      // Keep table caption attached to at least header row (~30 pt)
+      addBox(6 + n * line360 + 3, 36);
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('|') && i + 1 < lines.length && isGostTableSep(lines[i + 1])) {
+      const headers = splitGostTableRow(raw);
+      const colWidthsTwips = computeGostColumnWidths(headers);
+      const colWidthsPt = colWidthsTwips.map((w) => Math.max(20, w / 20 - 10)); // 100 twips left+right padding = 10pt
+      const headerHeight =
+        Math.max(
+          ...headers.map((h, idx) =>
+            wrapTextLinesPt(stripInlineMd(h), colWidthsPt[idx] ?? 60, 0, 12, true)
+          )
+        ) *
+          lineTblHead +
+        7; // 70+70 twips top/bottom padding = 7pt
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(splitGostTableRow(lines[i]));
+        i += 1;
+      }
+
+      const rowHeights = rows.map((row) => {
+        const linesInRow = Math.max(
+          ...headers.map((_, idx) =>
+            wrapTextLinesPt(stripInlineMd(row[idx] ?? ''), colWidthsPt[idx] ?? 60, 0, 11)
+          )
+        );
+        return linesInRow * lineTblBody + 6.5; // 60+60 twips top/bottom padding + border
+      });
+
+      const firstRowH = rowHeights[0] ?? 0;
+      addBox(headerHeight, firstRowH);
+      for (const rh of rowHeights) {
+        if (y > 0 && y + rh > contentHpt) {
+          curPage += 1;
+          y = 0;
+          // Word repeats tableHeader row on continuation pages
+          y += headerHeight;
+        }
+        y += rh;
+      }
+      y += 5; // trailing spacer paragraph (line 240, after 100)
+      continue;
+    }
+
+    if (trimmed.startsWith('- ')) {
+      const n = wrapTextLinesPt(`— ${stripInlineMd(trimmed.slice(2))}`, contentWpt, indentPt, 14);
+      addBox(n * line360);
+      i += 1;
+      continue;
+    }
+
+    if (/^\d+\.\s/.test(trimmed)) {
+      const n = wrapTextLinesPt(stripInlineMd(trimmed), contentWpt, indentPt, 14);
+      addBox(n * line360);
+      i += 1;
+      continue;
+    }
+
+    const paraParts: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !lines[i].trim().startsWith('#') &&
+      !lines[i].trim().startsWith('- ') &&
+      !/^\d+\.\s/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith('```') &&
+      !lines[i].trim().startsWith('|') &&
+      !/^---+$/.test(lines[i].trim()) &&
+      !/^Таблица\s+[\dА-Я]+\.[\d]+\s+—/i.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith('<!--')
+    ) {
+      paraParts.push(lines[i].trim());
+      i += 1;
+    }
+    if (paraParts.length > 0) {
+      const n = wrapTextLinesPt(stripInlineMd(paraParts.join(' ')), contentWpt, indentPt, 14);
+      addBox(n * line360);
+    }
+  }
+
+  return {
+    pageCount: Math.max(1, curPage + 1),
+    subsectionOffsets,
+  };
+}
+
+function estimateBlockGostPages(cleanBlock: string): number {
+  return simulateGostBlockLayout(cleanBlock).pageCount;
 }
 
 export function estimateGostPageCount(markdown: string): number {
@@ -169,12 +481,24 @@ export function generateInspectionProtocolMarkdown(ctx: DefenseContext): string 
   const lowCount = allFindings.filter((f) => f.severity === 'Низкий').length;
   const remainingAfter = ctx.afterFindings.length;
 
+  const stage1Data = ctx.beforeCode
+    ? generateTwoStageRefactoring(ctx.beforeCode, ctx.afterCode, ctx.beforeCode).stage1
+    : null;
+  const hasMagicFindings = allFindings.some((f) => f.ruleId === 'ST-06');
+  const insp02Row = hasMagicFindings
+    ? `\n| INSP-02 | ST-06 | Средний | Этап 1 → Этап 2 | Механический вынос литералов в \`PARAM_THRESHOLD_1…N\` устраняет формальное наличие магических чисел, но не улучшает сопровождаемость${
+        stage1Data
+          ? ` (MI: ${ctx.beforeMetrics.maintainabilityIndex} → ${stage1Data.metrics.maintainabilityIndex}, McCabe: ${ctx.beforeMetrics.maxCyclomaticComplexity} → ${stage1Data.metrics.maxCyclomaticComplexity})`
+          : ''
+      }, вызывает потерю семантики и дублирование одинаковых значений. | Требуется Этап 2: семантические константы верхнего уровня \`SCREAMING_SNAKE_CASE\` и декомпозиция функций. | Этап 1: Устранено частично / Этап 2: Устранено |`
+    : '';
+
   const rows = allFindings
     .map(
       (f) =>
         `| ${f.id} | ${f.ruleId} | ${f.severity} | Стр. ${f.line} | ${f.message} | ${f.recommendation} | ${f.status} |`
     )
-    .join('\n');
+    .join('\n') + insp02Row;
 
   return `# Протокол инспекции кода № 1
 
@@ -188,7 +512,7 @@ export function generateInspectionProtocolMarkdown(ctx: DefenseContext): string 
 - **Критических дефектов:** ${criticalCount}
 - **Средней значимости:** ${mediumCount}
 - **Низкой значимости:** ${lowCount}
-- **Остаточных замечаний после оптимизации:** ${remainingAfter}
+- **Остаточных замечаний после оптимизации (Этап 2):** ${remainingAfter}
 
 ## 2. Реестр выявленных несоответствий
 
@@ -200,10 +524,9 @@ ${rows}
 
 ${
   remainingAfter === 0
-    ? 'Все выявленные несоответствия стандартам кодирования (включая превышение сложности, глубокую вложенность, нестрогое сравнение и подавление исключений) устранены в оптимизированной версии кода и подтверждены повторным прогоном инспектора и тестовых сценариев.'
+    ? 'Все выявленные несоответствия стандартам кодирования (включая превышение сложности, глубокую вложенность, нестрогое сравнение, магические числа и подавление исключений) устранены на архитектурном этапе оптимизации (Этап 2) и подтверждены повторным прогоном инспектора и тестовых сценариев.'
     : `Повторный прогон инспектора на оптимизированной версии выявил ${remainingAfter} остаточных несоответствий. Требуется доработка модуля до полного обнуления критических и средних замечаний.`
-}
-`;
+}`;
 }
 
 export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
@@ -303,6 +626,24 @@ export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
           .join('\n')
       : '| — | — | Сценарии не заданы | — | — | — | — |';
 
+  const stage1Analysis = beforeCode
+    ? generateTwoStageRefactoring(beforeCode, afterCode, beforeCode).stage1
+    : null;
+  const stage1TestsPassed =
+    stage1Analysis && scenarios.length > 0
+      ? runTestScenarios(stage1Analysis.code, afterCode ?? beforeCode ?? '', scenarios).filter(
+          (r) => r.passedBefore
+        ).length
+      : passedBefore;
+  const hasMagicNoteFindings = allBeforeFindings.some((f) => f.ruleId === 'ST-06');
+  const noteInsp02Row = hasMagicNoteFindings
+    ? `\n| INSP-02 | ST-06 | Средний | Этап 1 → 2 | Механический вынос литералов в \`PARAM_THRESHOLD_1…N\` не улучшает сопровождаемость${
+        stage1Analysis
+          ? ` (MI: ${beforeMetrics.maintainabilityIndex} → ${stage1Analysis.metrics.maintainabilityIndex})`
+          : ''
+      } и теряет семантику значений. | Семантические константы \`SCREAMING_SNAKE_CASE\` на Этапе 2. | Этап 1: Устранено частично / Этап 2: Устранено |`
+    : '';
+
   const protocolRows =
     allBeforeFindings.length > 0
       ? allBeforeFindings
@@ -310,7 +651,7 @@ export function generateExplanatoryNoteMarkdown(ctx: DefenseContext): string {
             (f) =>
               `| ${f.id} | ${f.ruleId} | ${f.severity} | Стр. ${f.line} | ${f.message} | ${f.recommendation} | ${f.status} |`
           )
-          .join('\n')
+          .join('\n') + noteInsp02Row
       : '| — | — | — | — | Нарушения отсутствуют | — | — |';
 
   const fnCountSummary =
@@ -396,19 +737,23 @@ ${meta.organizationName}`;
 
   const titlePageBlock = `${collegeHeaderLines}
 
-<!-- SPACER -->
+<!-- SPACER_LG -->
 
 <!-- CENTER -->
 Специальность 09.02.07
 
-<!-- SPACER -->
+<!-- SPACER_LG -->
 
 <!-- CENTER -->
-Пояснительная записка
+**Пояснительная записка**
 <!-- CENTER -->
 к курсовой работе
 <!-- CENTER -->
-${meta.projectTitle} (ПК 2.1, ПК 2.4, ПК 2.5)
+${meta.projectTitle}
+<!-- CENTER -->
+(ПК 2.1, ПК 2.4, ПК 2.5)
+
+<!-- SPACER_MD -->
 
 <!-- TITLE_SIGNATURES -->
 Студента: ${meta.studentName}
@@ -417,16 +762,14 @@ ${meta.projectTitle} (ПК 2.1, ПК 2.4, ПК 2.5)
 ${meta.supervisorName}
 Объект исследования:
 «${presetTitle}»
-Репозиторий проекта:
-${meta.repoUrl}
 Оценка:
-____________________________
+<!-- SIG_LINE -->
 «___» ____________ ${meta.year} г.
-____________________________
+<!-- SIG_LINE -->
 (подпись)
 <!-- /TITLE_SIGNATURES -->
 
-<!-- SPACER -->
+<!-- SPACER_BOTTOM -->
 
 <!-- CENTER -->
 г. Новосибирск ${meta.year} г.`;
@@ -445,9 +788,9 @@ ____________________________
 
 Пояснительная записка структурно включает титульный лист, содержание, введение, пять разделов, заключение, список использованных источников и три приложения с полными листингами программного кода до и после оптимизации и сводным протоколом инспекции.`;
 
-  const section1Block = `## РАЗДЕЛ 1. АНАЛИЗ ПРЕДМЕТНОЙ ОБЛАСТИ И ТЕОРЕТИЧЕСКИЕ ОСНОВЫ ОЦЕНКИ КАЧЕСТВА ПО
+  const section1Block = `## РАЗДЕЛ 1. АНАЛИЗ ПРЕДМЕТНОЙ ОБЛАСТИ И МЕТРИК КАЧЕСТВА ПО
 
-### 1.1 Постановка цели и определение задач оценки качества
+### 1.1 Постановка цели и задач оценки качества
 
 Практическая оценка качества программного средства необходима для перехода от субъективных суждений о «хорошем» или «плохом» стиле программирования к воспроизводимой инженерной процедуре. На этапе приёмки и сопровождения программного продукта руководитель проекта и команда разработки должны располагать численными критериями, позволяющими ответить на три вопроса: насколько велика вероятность скрытых дефектов в модуле, сколько трудозатрат потребуется на внесение новой бизнес-логики и обеспечивают ли существующие тесты проверку всех ветвей исполнения.
 
@@ -460,7 +803,7 @@ ____________________________
 - провести практическую инспекцию и оптимизацию исследуемого программного модуля, зафиксировав изменения показателей на реальных данных;
 - сформировать инженерные рекомендации по закреплению стандартов кодирования и организации репозитория проекта в системе контроля версий Git.
 
-### 1.2 Модель качества программного обеспечения ГОСТ Р ИСО/МЭК 25010–2015
+### 1.2 Модель качества ПО ГОСТ Р ИСО/МЭК 25010–2015
 
 Стандарт ГОСТ Р ИСО/МЭК 25010–2015 (серия SQuaRE) задаёт иерархическую модель качества программного продукта, состоящую из восьми характеристик: функциональной пригодности, производительности, совместимости, удобства использования, надёжности, защищённости, сопровождаемости и переносимости. В контексте анализа исходного кода особое значение имеют характеристики сопровождаемости (Maintainability) и надёжности (Reliability), поскольку именно они определяются внутренним устройством функций, глубиной логических ветвлений и предсказуемостью обработки ошибочных данных.
 
@@ -476,7 +819,7 @@ ____________________________
 | Модифицируемость | Безопасность внесения доработок без регрессионных сбоев | Отсутствие магических чисел, явная валидация, именованные константы |
 | Тестируемость (Testability) | Лёгкость построения наборов тестов для проверки всех ветвей логики | Покрытие базисных путей, изоляция чистых подфункций |
 
-### 1.3 Классификация и математический аппарат метрик программного кода
+### 1.3 Классификация и аппарат метрик кода
 
 Оценка качества по одной изолированной метрике может приводить к искажённым выводам: например, сокращение числа строк путём записи нескольких операторов в одну строку искусственно занижает физический размер модуля, но резко ухудшает читаемость. В настоящей работе используется сбалансированная система из четырёх групп метрик.
 
@@ -505,7 +848,7 @@ MI = max(0, (171 − 5,2 · ln(V) − 0,23 · M − 16,2 · ln(SLOC) + 50 · sin
 
 где V — объём Холстеда, M — средняя цикломатическая сложность, SLOC — количество исполняемых строк, perCM — доля закомментированных строк в радианах. Значение MI ≥ 65 характеризует высокую поддерживаемость, диапазон 50–64 указывает на необходимость планового рефакторинга, а значения ниже 50 сигнализируют о критическом накоплении технического долга. Индекс модульной связности (Cohesion, %) оценивает сфокусированность функций модуля на единой задаче, а внешнее сцепление (Fan-Out) фиксирует количество зависимостей и обращений к внешнему окружению.
 
-### 1.4 Методика формализованного инспектирования кода и правила ST-01..ST-10
+### 1.4 Методика инспектирования и правила ST-01..ST-10
 
 Формализованное инспектирование кода (методика Майкла Фейгана) представляет собой регламентированный процесс проверки исходного кода на соответствие утверждённому перечню правил до передачи модуля в промышленную эксплуатацию. В системе «МетрикаКод» реализован автоматический сканер по десяти правилам кодирования (таблица 1.2), дополняемый журналом ручной инспекции (MAN-01..MAN-0N) для фиксации семантических дефектов предметной области.
 
@@ -524,7 +867,7 @@ MI = max(0, (171 − 5,2 · ln(V) − 0,23 · M − 16,2 · ln(SLOC) + 50 · sin
 | ST-09 | Превышение рекомендуемой длины строки (Prettier) | Длина строки > 100 символов | Низкий |
 | ST-10 | Отладочный вывод в рабочем коде (no-console) | Наличие вызовов console.log(...) | Низкий |
 
-### 1.5 Нормативные пороги качества (Quality Gate) и методы тестирования
+### 1.5 Пороги качества (Quality Gate) и тестирование
 
 Для автоматической классификации состояния программного модуля в системе «МетрикаКод» задана матрица нормативных порогов Quality Gate, приведённая в таблице 1.3. Превышение красного или жёлтого порога сигнализирует о необходимости рефакторинга.
 
@@ -542,15 +885,15 @@ MI = max(0, (171 − 5,2 · ln(V) − 0,23 · M − 16,2 · ln(SLOC) + 50 · sin
 
 Для проверки функциональной корректности и расчёта покрытия тестовых путей используются методы эквивалентного разбиения области входных данных, анализа граничных значений (проверка порогов скидки и доставки) и негативного тестирования контрактов на пустых и отрицательных входных параметрах.`;
 
-  const section2Block = `## РАЗДЕЛ 2. ПРОЕКТИРОВАНИЕ И АРХИТЕКТУРА ВЕБ-СИСТЕМЫ «МЕТРИКАКОД»
+  const section2Block = `## РАЗДЕЛ 2. ПРОЕКТИРОВАНИЕ ВЕБ-СИСТЕМЫ «МЕТРИКАКОД»
 
-### 2.1 Функциональные требования и выбор технологического стека
+### 2.1 Функциональные требования и выбор стека
 
 Автоматизация оценки качества исходного кода предъявляет к инструментальному веб-приложению ряд прикладных требований: одновременный анализ исходной и оптимизированной версий в едином пространстве; построчное дифференциальное сравнение (Diff View) с синхронной прокруткой; вычисление метрик размера, сложности и связности непосредственно в браузере без серверной компиляции; ведение автоматической и ручной инспекции со статусами исправления; формирование динамических адресных рекомендаций с предпросмотром сгенерированного кода; выполнение тестовых сценариев на обеих версиях и экспорт документации в форматах Word (.docx), PowerPoint (.pptx), PDF и Markdown.
 
 В качестве технологической базы выбрана связка React 19, TypeScript и Vite 8 в сочетании со стилизацией Tailwind CSS 4. Строгая статическая типизация TypeScript обеспечивает надёжный контракт между движком анализа, тестовым раннером и модулями генерации документов. Экспорт офисных документов реализован с использованием библиотек docx (формирование OpenXML без серверных утилит), pptxgenjs (генерация 10-слайдовой презентации 16:9) и pdfmake (генерация PDF со встроенным шрифтом с поддержкой кириллицы).
 
-### 2.2 Архитектура системы и взаимодействие программных модулей
+### 2.2 Архитектура и взаимодействие модулей
 
 Система спроектирована по принципу разделения ответственности: вычислительное ядро размещено в каталоге \`src/analysis\` в виде чистых детерминированных функций без привязки к DOM, а презентационный слой реализован в каталоге \`src/components\`. Такой подход позволяет тестировать аналитические алгоритмы в среде Node.js стандартным модулем \`node:test\`. Состав программных модулей системы приведён в таблице 2.1.
 
@@ -599,15 +942,15 @@ export function stripCommentsAndStrings(code: string): string {
 
 Для наглядного сравнения версий в модуле \`diffEngine.ts\` применён алгоритм поиска наибольшей общей подпоследовательности (Longest Common Subsequence, LCS). Матрица динамического программирования выравнивает совпадающие строки, объединяя смежные удаления и вставки в пары \`modified\`, что позволяет синхронизировать прокрутку левого и правого редакторов в интерфейсе сравнения.
 
-### 2.4 Подсистемы инспектирования, тестирования и экспорта документации
+### 2.4 Подсистемы инспектирования и экспорта
 
 Инспектор стандартов \`inspectionEngine.ts\` сопоставляет метрики каждой обнаруженной функции с нормативными порогами и выполняет построчный поиск синтаксических антипаттернов. При поиске магических чисел автоматически игнорируются именованные константы верхнего уровня в стиле \`SCREAMING_SNAKE_CASE\`, тривиальные индексы массивов и числа \`0\`, \`1\`, \`-1\`. Подсистема рекомендаций \`refactoringEngine.ts\` формирует советы со ссылкой на имя конкретной функции и номер строки, после чего умеет автоматически перестраивать анализируемый код: заменять \`var\` на \`const/let\`, \`==\` на \`===\`, убирать \`console.log\` и генерировать JSDoc-шаблоны.
 
 Исполнитель тестов \`testRunner.ts\` компилирует обе версии кода в изолированные области видимости через конструктор \`new Function\`, передаёт входные данные сценариев \`TC-01..TC-06\`, перехватывает как возвращаемые объекты, так и исключения \`Error\` и сопоставляет результат с эталоном. Подсистема экспорта формирует документы строго в соответствии с заданным оформлением, включая пояснительную записку в формате Word (.docx) с полями ГОСТ (левое 25 мм, правое 15 мм, верхнее/нижнее 20 мм), шрифтом Times New Roman 14 пт, полуторным интервалом и красной строкой 1,25 см без посторонних рамок и колонтитулов.`;
 
-  const section3Block = `## РАЗДЕЛ 3. ИССЛЕДОВАНИЕ ПРОГРАММНОГО МОДУЛЯ, ИНСПЕКЦИЯ И РЕФАКТОРИНГ
+  const section3Block = `## РАЗДЕЛ 3. ИССЛЕДОВАНИЕ МОДУЛЯ И РЕФАКТОРИНГ
 
-### 3.1 Характеристика исследуемого модуля и результаты первичного замера
+### 3.1 Характеристика модуля и первичный замер
 
 Практическое исследование выполнено на примере JavaScript-модуля расчёта итоговой стоимости заказа «${presetTitle}» (функция \`calculateOrderSummary(items, customerTier, coupon)\`). Модуль обслуживает этап оформления корзины покупателя и реализует четыре бизнес-правила:
 - валидация непустой корзины и корректности положительной цены и количества каждой товарной позиции;
@@ -627,7 +970,7 @@ export function stripCommentsAndStrings(code: string): string {
 
 Первичные замеры наглядно подтверждают нарушение требований стандарта ГОСТ Р ИСО/МЭК 25010: монолитная функция превышает нормативные пределы по длине, сложности, глубине вложенности и количеству магических чисел.
 
-### 3.2 Результаты автоматической и ручной инспекции исходной версии
+### 3.2 Автоматическая и ручная инспекция кода
 
 Комбинированная инспекция Версии 1 выявила ${totalBeforeFindings} несоответствий стандартам кодирования, из которых ${beforeFindings.length} зафиксированы автоматическим сканером, а ${manualFindings.length} оформлены в журнале ручной экспертной ревизии. Распределение по степени критичности: критических дефектов — ${criticalBefore}, средней значимости — ${mediumBefore}, низкой значимости — ${lowBefore}. Сводка автоматических нарушений представлена в таблице 3.1.
 
@@ -643,7 +986,7 @@ ${manualFindingDetails}
 
 Полный протокол инспекции кода с указанием номеров строк и рекомендаций по устранению приведён в Приложении В.
 
-### 3.3 Пошаговая оптимизация и рефакторинг программного кода
+### 3.3 Пошаговая оптимизация и рефакторинг кода
 
 Рефакторинг программного модуля выполнен в шесть последовательных этапов с сохранением корректного расчёта для валидных заказов и исправлением ошибочных веток логики:
 1. Вынесение конфигурационных порогов и ставок в именованные константы верхнего уровня (\`WHOLESALE_THRESHOLD = 5000\`, \`WHOLESALE_DISCOUNT_RATE = 0.1\`, \`VIP_DISCOUNT_RATE = 0.15\`, \`SPRING_COUPON_RATE = 0.08\`, \`MAX_DISCOUNT_RATIO = 0.25\`, \`FREE_DELIVERY_THRESHOLD = 3000\`, \`STANDARD_DELIVERY_FEE = 350\`).
@@ -667,23 +1010,44 @@ function validateOrderItems(items) {
 \`\`\`
 
 4. Замена устаревших объявлений \`var\` на блочные \`const\` и \`let\`, замена нестрогих сравнений \`==\` на \`===\`, удаление отладочного вывода \`console.log\`.
-5. Исправление ошибки перезаписи скидки VIP-клиента при применении промокода \`SPRING20\` на корректное суммирование с жёстким ограничением потолка 25%, а также удаление подавляющего исключения блока \`catch { return null; }\`.
+5. Исправление ошибки перезаписи скидки VIP-клиента при применении промокода \`SPRING20\` на корректное суммирование с жёстким ограничением потолка, а также удаление подавляющего исключения блока \`catch { return null; }\`.
 6. Оформление JSDoc-документации для каждой функции с описанием параметров, возвращаемых структур и генерируемых исключений.
 
-### 3.4 Сравнительный анализ метрик качества до и после оптимизации
+Таблица 3.2 — Двухэтапная оптимизация программного модуля
 
-После рефакторинга проведён контрольный замер метрик на Версии 2. Сводные результаты сравнения «До» и «После» представлены в таблице 3.2.
+| Этап | Выполненные преобразования | Изменение метрик и тестов |
+| :--- | :--- | :--- |
+| **Этап 1. Механический автолинтер** | \`var → const/let\`, \`== → ===\`, удаление \`console.log\`, механический вынос литералов в \`PARAM_THRESHOLD_*\` | ${
+    stage1Analysis
+      ? `Нарушений стиля: ${beforeFindings.length} → ${stage1Analysis.findings.length}; **но** MI: ${beforeMetrics.maintainabilityIndex} → ${stage1Analysis.metrics.maintainabilityIndex}, McCabe max: ${beforeMetrics.maxCyclomaticComplexity} → ${stage1Analysis.metrics.maxCyclomaticComplexity}, тесты: ${stage1TestsPassed}/${scenarios.length} (ST-06: «Устранено частично»)`
+      : `Устраняются лишь стилевые нарушения; McCabe (${beforeMetrics.maxCyclomaticComplexity}) и тесты (${passedBefore}/${scenarios.length}) не улучшаются`
+  } |
+| **Этап 2. Архитектурный рефакторинг** | Семантические константы \`SCREAMING_SNAKE_CASE\`, декомпозиция на ${afterMetrics.functionCount} функц., Guard Clauses, исправление бизнес-логики, валидация, JSDoc | McCabe: ${beforeMetrics.maxCyclomaticComplexity} → ${afterMetrics.maxCyclomaticComplexity}, вложенность: ${beforeMetrics.maxNestingDepth} → ${afterMetrics.maxNestingDepth}, MI: ${beforeMetrics.maintainabilityIndex} → ${afterMetrics.maintainabilityIndex}, магические числа: ${beforeMetrics.magicNumbersCount} → ${afterMetrics.magicNumbersCount}, тесты: ${passedAfter}/${scenarios.length}, покрытие: ${coverageAfter}% (ST-06: «Устранено») |
 
-Таблица 3.2 — Сводная таблица измеренных метрик качества (до и после оптимизации)
+### 3.4 Анализ ограничений автоматического рефакторинга
+
+При механическом применении правил ST-04 и ST-06 (замена \`var\` на \`const/let\`, \`==\` на \`===\` и вынос числовых литералов в заглушки \`PARAM_THRESHOLD_1…N\`) число формальных синтаксических замечаний снижается. Однако количественный замер метрик выявляет принципиальное ограничение автолинтера: ${
+    stage1Analysis
+      ? `индекс поддерживаемости MI на промежуточном этапе составил ${stage1Analysis.metrics.maintainabilityIndex} (исходно ${beforeMetrics.maintainabilityIndex}) из-за роста словаря Холстеда и потери семантики имён (одинаковые числовые значения разного смысла получают безликие имена-заглушки), максимальная цикломатическая сложность McCabe осталась ${stage1Analysis.metrics.maxCyclomaticComplexity}, а функциональные тесты проходят лишь ${stage1TestsPassed} из ${scenarios.length}.`
+      : 'индекс поддерживаемости MI способен снижаться из-за роста словаря Холстеда и потери семантики имён, цикломатическая сложность McCabe не изменяется, а функциональные дефекты бизнес-логики не устраняются.'
+  }
+
+Замена \`==\` на \`===\` и вынос констант не меняют число предикатов (\`if\`, \`else if\`, \`for\`) в графе потока управления, поэтому сложность McCabe остаётся прежней. Статический анализатор контролирует синтаксис и стиль, но не проверяет бизнес-правила. Именно поэтому в рамках Quality Gate «0 стилевых нарушений» не считается успешной приёмкой при McCabe > 10 или неполном прохождении тестовой матрицы — требуется переход к архитектурному этапу (Этап 2).
+
+### 3.5 Сравнение метрик до и после оптимизации
+
+После архитектурного рефакторинга (Этап 2) проведён контрольный замер метрик на Версии 2. Сводные результаты сравнения «До» и «После» представлены в таблице 3.3.
+
+Таблица 3.3 — Сводная таблица измеренных метрик качества (до и после оптимизации)
 
 | Метрика качества | Категория | До оптимизации | После оптимизации | Изменение (Δ) | Порог нормы | Статус оценки |
 | :--- | :--- | ---: | ---: | ---: | :---: | :--- |
 ${deltaRows}
 | Покрытие тестовых путей | Покрытие | ${coverageBefore}% | ${coverageAfter}% | ${coverageDeltaStr} | ≥ 80% | ${coverageAfter >= 80 ? 'Норма достигнута' : 'Требует доработки'} |
 
-Анализ таблицы 3.2 подтверждает переход программного модуля в зелёную зону качества: ${fnCountSummary}; максимальная цикломатическая сложность ${mcCabeChangeText}, а средняя сложность на функцию ${avgMcCabeChangeText}; максимальная глубина вложенности ${nestingChangeText}; индекс поддерживаемости MI ${miChangeText}; индекс модульной связности ${cohesionChangeText}; количество магических чисел ${magicChangeText}; общее количество замечаний инспекции ${violationsChangeText}. Плотность комментариев закономерно выросла с ${beforeMetrics.commentDensityPercent}% до ${afterMetrics.commentDensityPercent}% благодаря добавлению JSDoc-контрактов для всех функций.`;
+Анализ таблицы 3.3 подтверждает переход программного модуля в зелёную зону качества: ${fnCountSummary}; максимальная цикломатическая сложность ${mcCabeChangeText}, а средняя сложность на функцию ${avgMcCabeChangeText}; максимальная глубина вложенности ${nestingChangeText}; индекс поддерживаемости MI ${miChangeText}; индекс модульной связности ${cohesionChangeText}; количество магических чисел ${magicChangeText}; общее количество замечаний инспекции ${violationsChangeText}. Плотность комментариев закономерно выросла с ${beforeMetrics.commentDensityPercent}% до ${afterMetrics.commentDensityPercent}% благодаря добавлению JSDoc-контрактов для всех функций.`;
 
-  const section4Block = `## РАЗДЕЛ 4. РАЗРАБОТКА, ОТЛАДКА И ТЕСТИРОВАНИЕ ПРОГРАММНОГО МОДУЛЯ
+  const section4Block = `## РАЗДЕЛ 4. ОТЛАДКА И ТЕСТИРОВАНИЕ МОДУЛЯ
 
 ### 4.1 Методика проектирования тестовых сценариев
 
@@ -720,7 +1084,7 @@ ok 5 - officeExporters generate valid OpenXML .docx and .pptx binary archives
 # pass 100%, fail 0, coverage after = ${coverageAfter}%
 \`\`\`
 
-### 4.4 Практические рекомендации по улучшению кода и внедрению Quality Gate
+### 4.4 Рекомендации по улучшению и Quality Gate
 
 Для сохранения достигнутых показателей качества при последующем развитии программного средства сформулированы следующие инженерные рекомендации:
 - настроить автоматическую проверку статическим анализатором ESLint на этапе pre-commit и в конвейере CI/CD с жёсткими порогами \`complexity <= 8\`, \`max-depth <= 3\`, \`no-var\`, \`eqeqeq\` и \`no-magic-numbers\`;
@@ -740,9 +1104,9 @@ ok 5 - officeExporters generate valid OpenXML .docx and .pptx binary archives
       : 0;
   const miGain = afterMetrics.maintainabilityIndex - beforeMetrics.maintainabilityIndex;
 
-  const section5Block = `## РАЗДЕЛ 5. ОЦЕНКА ПОКРЫТИЯ, ТРУДОЁМКОСТИ СОПРОВОЖДЕНИЯ И ОРГАНИЗАЦИЯ GIT-РЕПОЗИТОРИЯ
+  const section5Block = `## РАЗДЕЛ 5. ПОКРЫТИЕ, ТРУДОЁМКОСТЬ И GIT-РЕПОЗИТОРИЙ
 
-### 5.1 Анализ покрытия базисных путей и когнитивной сложности функций
+### 5.1 Анализ покрытия путей и сложности функций
 
 Покрытие независимых базисных путей графа управления программного модуля ${coverageChangeText}. Разделение монолитного обработчика на компактные функции позволило проверить каждую точку ветвления изолированными тестовыми сценариями без сложной подготовки окружения. Детализация распределения сложности по подзадачам модуля приведена в таблице 5.1.
 
@@ -756,7 +1120,7 @@ ok 5 - officeExporters generate valid OpenXML .docx and .pptx binary archives
 | Расчёт стоимости доставки | \`calculateDeliveryFee\` | Порог бесплатной доставки >= 3000 руб. | TC-01, TC-02, TC-04 |
 | Координация расчёта | \`calculateOrderSummary\` | Объединение этапов и округление итогов | TC-01..TC-06 |
 
-### 5.2 Оценка снижения трудоёмкости сопровождения и технического долга
+### 5.2 Оценка трудоёмкости и технического долга
 
 Снижение максимальной цикломатической сложности с ${beforeMetrics.maxCyclomaticComplexity} до ${afterMetrics.maxCyclomaticComplexity} (на ${complexityGainPct}%) и рост индекса поддерживаемости на ${miGain >= 0 ? `+${miGain}` : miGain} баллов напрямую уменьшают когнитивную нагрузку на инженера сопровождения. При внесении доработки в правило расчёта доставки или скидки разработчику больше не требуется анализировать всю монолитную функцию с четырьмя уровнями вложенности: достаточно проверить одну чистую функцию длиной 10–18 строк. Сравнительная оценка трудоёмкости сопровождения приведена в таблице 5.2.
 
@@ -771,9 +1135,9 @@ ok 5 - officeExporters generate valid OpenXML .docx and .pptx binary archives
 
 Устранение логической ошибки перезаписи VIP-скидки (сценарий TC-03) и скрытого возврата \`null\` при невалидных ценах (сценарии TC-05, TC-06) предотвращает финансовые потери и некорректное оформление заказов в промышленной эксплуатации.
 
-### 5.3 Организация репозитория проекта в системе контроля версий Git
+### 5.3 Организация репозитория проекта в Git
 
-Все исходные коды веб-системы «МетрикаКод», исследуемые модули до и после оптимизации, автоматические тесты и сгенерированная документация к защите размещены в системе контроля версий Git по адресу \`${meta.repoUrl}\`. Для поддержания прозрачной истории разработки применён регламент именования коммитов Conventional Commits и разделение этапов работы по тематическим веткам (таблица 5.3).
+Все исходные коды веб-системы «МетрикаКод», исследуемые модули до и после оптимизации, автоматические тесты и сгенерированная документация к защите размещены в системе контроля версий Git. Для поддержания прозрачной истории разработки применён регламент именования коммитов Conventional Commits и разделение этапов работы по тематическим веткам (таблица 5.3).
 
 Таблица 5.3 — Регламент фиксации этапов проекта в репозитории Git
 
@@ -855,89 +1219,73 @@ ${refactoredCodeSection}`;
 | :--- | :---: | :---: | :---: | :--- | :--- | :---: |
 ${protocolRows}`;
 
-  // Calculate exact starting GOST page numbers for every section in СОДЕРЖАНИЕ
-  const titlePages = estimateBlockGostPages(titlePageBlock); // 1
-  const tocPages = 1; // СОДЕРЖАНИЕ fits cleanly on page 2
-  const introStartPage = titlePages + tocPages + 1;
-  const introPages = estimateBlockGostPages(introBlock);
+  // Compute exact A4 GOST page numbers using the twip-accurate layout simulator
+  const s1Sim = simulateGostBlockLayout(section1Block);
+  const s2Sim = simulateGostBlockLayout(section2Block);
+  const s3Sim = simulateGostBlockLayout(section3Block);
+  const s4Sim = simulateGostBlockLayout(section4Block);
+  const s5Sim = simulateGostBlockLayout(section5Block);
+  const introSim = simulateGostBlockLayout(introBlock);
+  const conclusionSim = simulateGostBlockLayout(conclusionBlock);
+  const referencesSim = simulateGostBlockLayout(referencesBlock);
 
-  const splitBySubsections = (block: string): Map<string, number> => {
-    const offsets = new Map<string, number>();
-    const lines = block.split('\n');
-    let accLines: string[] = [];
-    for (const line of lines) {
-      const m = line.match(/^###\s+(\d+\.\d+)/);
-      if (m) {
-        const prefixText = accLines.join('\n').trim();
-        const usedPages = prefixText ? estimateBlockGostPages(prefixText) - 1 : 0;
-        offsets.set(m[1], Math.max(0, usedPages));
-      }
-      accLines.push(line);
-    }
-    return offsets;
-  };
+  const titlePages = 1;
+  // Build provisional TOC to verify whether it occupies 1 page (standard) or overflows to 2
+  const buildTocMarkdown = (tocPageOffset: number): string => {
+    const introStartPage = titlePages + tocPageOffset + 1;
+    const s1Start = introStartPage + introSim.pageCount;
+    const s2Start = s1Start + s1Sim.pageCount;
+    const s3Start = s2Start + s2Sim.pageCount;
+    const s4Start = s3Start + s3Sim.pageCount;
+    const s5Start = s4Start + s4Sim.pageCount;
+    const conclusionStart = s5Start + s5Sim.pageCount;
+    const referencesStart = conclusionStart + conclusionSim.pageCount;
+    const appendixStart = referencesStart + referencesSim.pageCount;
 
-  const s1Start = introStartPage + introPages;
-  const s1Pages = estimateBlockGostPages(section1Block);
-  const s1Offsets = splitBySubsections(section1Block);
-
-  const s2Start = s1Start + s1Pages;
-  const s2Pages = estimateBlockGostPages(section2Block);
-  const s2Offsets = splitBySubsections(section2Block);
-
-  const s3Start = s2Start + s2Pages;
-  const s3Pages = estimateBlockGostPages(section3Block);
-  const s3Offsets = splitBySubsections(section3Block);
-
-  const s4Start = s3Start + s3Pages;
-  const s4Pages = estimateBlockGostPages(section4Block);
-  const s4Offsets = splitBySubsections(section4Block);
-
-  const s5Start = s4Start + s4Pages;
-  const s5Pages = estimateBlockGostPages(section5Block);
-  const s5Offsets = splitBySubsections(section5Block);
-
-  const conclusionStart = s5Start + s5Pages;
-  const conclusionPages = estimateBlockGostPages(conclusionBlock);
-
-  const referencesStart = conclusionStart + conclusionPages;
-  const referencesPages = estimateBlockGostPages(referencesBlock);
-
-  const appendixStart = referencesStart + referencesPages;
-
-  const tocBlock = `## СОДЕРЖАНИЕ
+    return `## СОДЕРЖАНИЕ
 
 <!-- TOC_LIST -->
-TOC_MAIN|ВВЕДЕНИЕ|${introStartPage}
-TOC_SECTION|РАЗДЕЛ 1. АНАЛИЗ ПРЕДМЕТНОЙ ОБЛАСТИ И ТЕОРЕТИЧЕСКИЕ ОСНОВЫ ОЦЕНКИ КАЧЕСТВА ПО|${s1Start}
-TOC_SUB|1.1 Постановка цели и определение задач оценки качества|${s1Start + (s1Offsets.get('1.1') ?? 0)}
-TOC_SUB|1.2 Модель качества программного обеспечения ГОСТ Р ИСО/МЭК 25010–2015|${s1Start + (s1Offsets.get('1.2') ?? 1)}
-TOC_SUB|1.3 Классификация и математический аппарат метрик программного кода|${s1Start + (s1Offsets.get('1.3') ?? 2)}
-TOC_SUB|1.4 Методика формализованного инспектирования кода и правила ST-01..ST-10|${s1Start + (s1Offsets.get('1.4') ?? 4)}
-TOC_SUB|1.5 Нормативные пороги качества (Quality Gate) и методы тестирования|${s1Start + (s1Offsets.get('1.5') ?? 5)}
-TOC_SECTION|РАЗДЕЛ 2. ПРОЕКТИРОВАНИЕ И АРХИТЕКТУРА ВЕБ-СИСТЕМЫ «МЕТРИКАКОД»|${s2Start}
-TOC_SUB|2.1 Функциональные требования и выбор технологического стека|${s2Start + (s2Offsets.get('2.1') ?? 0)}
-TOC_SUB|2.2 Архитектура системы и взаимодействие программных модулей|${s2Start + (s2Offsets.get('2.2') ?? 1)}
-TOC_SUB|2.3 Алгоритмы лексического разбора и расчёта метрик|${s2Start + (s2Offsets.get('2.3') ?? 2)}
-TOC_SUB|2.4 Подсистемы инспектирования, тестирования и экспорта документации|${s2Start + (s2Offsets.get('2.4') ?? 4)}
-TOC_SECTION|РАЗДЕЛ 3. ИССЛЕДОВАНИЕ ПРОГРАММНОГО МОДУЛЯ, ИНСПЕКЦИЯ И РЕФАКТОРИНГ|${s3Start}
-TOC_SUB|3.1 Характеристика исследуемого модуля и результаты первичного замера|${s3Start + (s3Offsets.get('3.1') ?? 0)}
-TOC_SUB|3.2 Результаты автоматической и ручной инспекции исходной версии|${s3Start + (s3Offsets.get('3.2') ?? 1)}
-TOC_SUB|3.3 Пошаговая оптимизация и рефакторинг программного кода|${s3Start + (s3Offsets.get('3.3') ?? 3)}
-TOC_SUB|3.4 Сравнительный анализ метрик качества до и после оптимизации|${s3Start + (s3Offsets.get('3.4') ?? 4)}
-TOC_SECTION|РАЗДЕЛ 4. РАЗРАБОТКА, ОТЛАДКА И ТЕСТИРОВАНИЕ ПРОГРАММНОГО МОДУЛЯ|${s4Start}
-TOC_SUB|4.1 Методика проектирования тестовых сценариев|${s4Start + (s4Offsets.get('4.1') ?? 0)}
-TOC_SUB|4.2 Обзор входных и выходных данных тестовых проверок|${s4Start + (s4Offsets.get('4.2') ?? 1)}
-TOC_SUB|4.3 Отладка и верификация граничных случаев|${s4Start + (s4Offsets.get('4.3') ?? 2)}
-TOC_SUB|4.4 Практические рекомендации по улучшению кода и внедрению Quality Gate|${s4Start + (s4Offsets.get('4.4') ?? 3)}
-TOC_SECTION|РАЗДЕЛ 5. ОЦЕНКА ПОКРЫТИЯ, ТРУДОЁМКОСТИ СОПРОВОЖДЕНИЯ И ОРГАНИЗАЦИЯ GIT-РЕПОЗИТОРИЯ|${s5Start}
-TOC_SUB|5.1 Анализ покрытия базисных путей и когнитивной сложности функций|${s5Start + (s5Offsets.get('5.1') ?? 0)}
-TOC_SUB|5.2 Оценка снижения трудоёмкости сопровождения и технического долга|${s5Start + (s5Offsets.get('5.2') ?? 1)}
-TOC_SUB|5.3 Организация репозитория проекта в системе контроля версий Git|${s5Start + (s5Offsets.get('5.3') ?? 2)}
-TOC_MAIN|ЗАКЛЮЧЕНИЕ|${conclusionStart}
-TOC_MAIN|СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ|${referencesStart}
-TOC_MAIN|ПРИЛОЖЕНИЯ|${appendixStart}
+TOC_MAIN|ВВЕДЕНИЕ|${introStartPage}|toc_intro
+TOC_SECTION|РАЗДЕЛ 1. АНАЛИЗ ПРЕДМЕТНОЙ ОБЛАСТИ И МЕТРИК КАЧЕСТВА ПО|${s1Start}|toc_s1
+TOC_SUB|1.1 Постановка цели и задач оценки качества|${s1Start + (s1Sim.subsectionOffsets.get('1.1') ?? 0)}|toc_s1_1
+TOC_SUB|1.2 Модель качества ПО ГОСТ Р ИСО/МЭК 25010–2015|${s1Start + (s1Sim.subsectionOffsets.get('1.2') ?? 0)}|toc_s1_2
+TOC_SUB|1.3 Классификация и аппарат метрик кода|${s1Start + (s1Sim.subsectionOffsets.get('1.3') ?? 0)}|toc_s1_3
+TOC_SUB|1.4 Методика инспектирования и правила ST-01..ST-10|${s1Start + (s1Sim.subsectionOffsets.get('1.4') ?? 0)}|toc_s1_4
+TOC_SUB|1.5 Пороги качества (Quality Gate) и тестирование|${s1Start + (s1Sim.subsectionOffsets.get('1.5') ?? 0)}|toc_s1_5
+TOC_SECTION|РАЗДЕЛ 2. ПРОЕКТИРОВАНИЕ ВЕБ-СИСТЕМЫ «МЕТРИКАКОД»|${s2Start}|toc_s2
+TOC_SUB|2.1 Функциональные требования и выбор стека|${s2Start + (s2Sim.subsectionOffsets.get('2.1') ?? 0)}|toc_s2_1
+TOC_SUB|2.2 Архитектура и взаимодействие модулей|${s2Start + (s2Sim.subsectionOffsets.get('2.2') ?? 0)}|toc_s2_2
+TOC_SUB|2.3 Алгоритмы лексического разбора и расчёта метрик|${s2Start + (s2Sim.subsectionOffsets.get('2.3') ?? 0)}|toc_s2_3
+TOC_SUB|2.4 Подсистемы инспектирования и экспорта|${s2Start + (s2Sim.subsectionOffsets.get('2.4') ?? 0)}|toc_s2_4
+TOC_SECTION|РАЗДЕЛ 3. ИССЛЕДОВАНИЕ МОДУЛЯ И РЕФАКТОРИНГ|${s3Start}|toc_s3
+TOC_SUB|3.1 Характеристика модуля и первичный замер|${s3Start + (s3Sim.subsectionOffsets.get('3.1') ?? 0)}|toc_s3_1
+TOC_SUB|3.2 Автоматическая и ручная инспекция кода|${s3Start + (s3Sim.subsectionOffsets.get('3.2') ?? 0)}|toc_s3_2
+TOC_SUB|3.3 Пошаговая оптимизация и рефакторинг кода|${s3Start + (s3Sim.subsectionOffsets.get('3.3') ?? 0)}|toc_s3_3
+TOC_SUB|3.4 Анализ ограничений автоматического рефакторинга|${s3Start + (s3Sim.subsectionOffsets.get('3.4') ?? 0)}|toc_s3_4
+TOC_SUB|3.5 Сравнение метрик до и после оптимизации|${s3Start + (s3Sim.subsectionOffsets.get('3.5') ?? 0)}|toc_s3_5
+TOC_SECTION|РАЗДЕЛ 4. ОТЛАДКА И ТЕСТИРОВАНИЕ МОДУЛЯ|${s4Start}|toc_s4
+TOC_SUB|4.1 Методика проектирования тестовых сценариев|${s4Start + (s4Sim.subsectionOffsets.get('4.1') ?? 0)}|toc_s4_1
+TOC_SUB|4.2 Обзор входных и выходных данных тестовых проверок|${s4Start + (s4Sim.subsectionOffsets.get('4.2') ?? 0)}|toc_s4_2
+TOC_SUB|4.3 Отладка и верификация граничных случаев|${s4Start + (s4Sim.subsectionOffsets.get('4.3') ?? 0)}|toc_s4_3
+TOC_SUB|4.4 Рекомендации по улучшению и Quality Gate|${s4Start + (s4Sim.subsectionOffsets.get('4.4') ?? 0)}|toc_s4_4
+TOC_SECTION|РАЗДЕЛ 5. ПОКРЫТИЕ, ТРУДОЁМКОСТЬ И GIT-РЕПОЗИТОРИЙ|${s5Start}|toc_s5
+TOC_SUB|5.1 Анализ покрытия путей и сложности функций|${s5Start + (s5Sim.subsectionOffsets.get('5.1') ?? 0)}|toc_s5_1
+TOC_SUB|5.2 Оценка трудоёмкости и технического долга|${s5Start + (s5Sim.subsectionOffsets.get('5.2') ?? 0)}|toc_s5_2
+TOC_SUB|5.3 Организация репозитория проекта в Git|${s5Start + (s5Sim.subsectionOffsets.get('5.3') ?? 0)}|toc_s5_3
+TOC_MAIN|ЗАКЛЮЧЕНИЕ|${conclusionStart}|toc_conclusion
+TOC_MAIN|СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ|${referencesStart}|toc_refs
+TOC_MAIN|ПРИЛОЖЕНИЯ|${appendixStart}|toc_app
 <!-- /TOC_LIST -->`;
+  };
+
+  let tocPages = simulateGostBlockLayout(buildTocMarkdown(1)).pageCount;
+  // Recompute if TOC wraps to 2 pages so every page reference shifts accurately
+  let tocBlock = buildTocMarkdown(tocPages);
+  const verifiedTocPages = simulateGostBlockLayout(tocBlock).pageCount;
+  if (verifiedTocPages !== tocPages) {
+    tocPages = verifiedTocPages;
+    tocBlock = buildTocMarkdown(tocPages);
+  }
 
   return [
     titlePageBlock,

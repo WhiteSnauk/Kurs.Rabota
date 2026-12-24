@@ -319,6 +319,16 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
           </div>
         )}
 
+        {combinedBefore.some((f) => f.ruleId === 'ST-06') && (
+          <div className="px-5 py-3 bg-amber-50/80 border-b border-amber-200 flex items-start gap-2.5 text-xs text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <span className="font-semibold">INSP-02 (ST-06) — двухэтапное устранение магических чисел: </span>
+              на <span className="font-medium">Этапе 1</span> (автолинтер, вынос в <code>PARAM_THRESHOLD_1…N</code>) статус — <span className="font-semibold">«Устранено частично»</span> (теряется семантика и может снижаться MI). Полный статус <span className="font-semibold">«Устранено»</span> достигается на <span className="font-medium">Этапе 2</span> с предметными константами <code>SCREAMING_SNAKE_CASE</code>.
+            </p>
+          </div>
+        )}
+
         {filteredFindings.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
@@ -386,6 +396,8 @@ export const InspectionProtocolView: React.FC<InspectionProtocolViewProps> = ({
                           >
                             <option value="Выявлено">Выявлено</option>
                             <option value="В работе">В работе</option>
+                            <option value="Устранено частично">Устранено частично</option>
+                            <option value="Устранено">Устранено</option>
                             <option value="Исправлено">Исправлено</option>
                           </select>
                         ) : (

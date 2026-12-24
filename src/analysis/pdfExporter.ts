@@ -150,7 +150,6 @@ function buildPdfDocDefinition(params: PdfInspectionAndCodeParams): TDocumentDef
           [{ text: 'Исполнитель:', style: 'metaLabel' }, { text: `${params.meta.studentName} (гр. ${params.meta.groupName})`, style: 'metaValue' }],
           [{ text: 'Руководитель:', style: 'metaLabel' }, { text: params.meta.supervisorName, style: 'metaValue' }],
           [{ text: 'Организация:', style: 'metaLabel' }, { text: params.meta.organizationName, style: 'metaValue' }],
-          [{ text: 'Репозиторий Git:', style: 'metaLabel' }, { text: params.meta.repoUrl, style: 'metaValue' }],
           [{ text: 'Дата выгрузки:', style: 'metaLabel' }, { text: today, style: 'metaValue' }],
         ],
       },

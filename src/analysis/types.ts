@@ -1,6 +1,11 @@
 export type SeverityLevel = 'Критический' | 'Средний' | 'Низкий';
 
-export type FindingStatus = 'Выявлено' | 'В работе' | 'Исправлено';
+export type FindingStatus =
+  | 'Выявлено'
+  | 'В работе'
+  | 'Устранено частично'
+  | 'Устранено'
+  | 'Исправлено';
 
 export type CompetencyCode = 'ПК 2.1' | 'ПК 2.4' | 'ПК 2.5';
 
